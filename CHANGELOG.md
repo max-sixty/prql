@@ -429,6 +429,9 @@
 - Error labels inside an f-string or s-string point at the right column when an
   escape sequence or triple quotes come before the `{expr}`. They previously
   landed too far left. (@max-sixty, #6719)
+- A string literal that ends in a backslash, such as `'C:\\'`, no longer adds
+  spaces inside the next literal. SQL that contains a backslash before a quote
+  is now returned unformatted. (@max-sixty, #6720)
 
 **Documentation**:
 
