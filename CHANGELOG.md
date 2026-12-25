@@ -447,6 +447,10 @@
   `std`, reports ``expected a table or query, but found module `std.math` ``,
   with a hint for reaching a table of that name. It previously gave an internal
   compiler error. (@max-sixty, #6725)
+- A column with the same name as its relation, such as `status` in
+  `from status | sort {this.status}`, resolves in `sort`, `filter`, operators,
+  aggregates, join conditions, `case` and f-strings. It previously failed with
+  `table instance cannot be referenced directly`. (@max-sixty, #6726)
 
 **Documentation**:
 
