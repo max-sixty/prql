@@ -1,0 +1,15 @@
+---
+source: web/book/tests/documentation/book.rs
+expression: "from s\"generate_series(1, 10)\"\nselect {n = generate_series}\n"
+---
+WITH
+table_0 AS (
+  SELECT
+    *
+  FROM
+    generate_series(1, 10)
+)
+SELECT
+  generate_series AS n
+FROM
+  table_0

@@ -33,6 +33,10 @@
   name now starts on the line after `WITH`, and `PARTITION BY` puts its columns
   on their own lines, as other clauses do. Pass `--no-format` for unformatted
   output. (@prql-bot, #6257)
+- An s-string representing a table can be a single function call, which calls a
+  database's table function or table macro: `from s"cse(2024, 1, 5)"` compiles
+  to a `SELECT * FROM cse(2024, 1, 5)` CTE. It previously had to be written as
+  `s"SELECT * FROM cse(2024, 1, 5)"`. (@prql-bot, #4150)
 
 **Fixes**:
 

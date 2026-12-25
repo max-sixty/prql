@@ -57,6 +57,15 @@ from s"SELECT DISTINCT ON (first_name) first_name, id, age FROM employees ORDER 
 join s = s"SELECT * FROM salaries" (==id)
 ```
 
+An s-string for a table holds either a query starting with `SELECT`, or a single
+call to a database's table function or table macro. Its columns keep the names
+the database gives them, which might be the name of the function:
+
+```prql
+from s"generate_series(1, 10)"
+select {n = generate_series}
+```
+
 <!-- prettier-ignore -->
 > [!NOTE]
 > S-strings in user code are intended as an escape hatch for an

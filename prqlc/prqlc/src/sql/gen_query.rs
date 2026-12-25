@@ -8,6 +8,8 @@ use sqlparser::ast::{
     self as sql_ast, Join, JoinConstraint, JoinOperator, Select, SelectItem, SetExpr, TableAlias,
     TableFactor, TableWithJoins,
 };
+use sqlparser::dialect::dialect_from_str;
+use sqlparser::tokenizer::{Token, Tokenizer};
 
 use super::gen_expr::*;
 use super::gen_projection::*;
@@ -574,24 +576,66 @@ pub(super) fn translate_query_sstring(
     let re = Regex::new(r"(?i)^SELECT\b").unwrap();
     let trimmed = string.trim();
 
-    if let Some(keyword) = re.find(trimmed) {
-        let rest = trimmed[keyword.end()..].trim_start();
-        if !rest.is_empty() {
-            return Ok(default_query(sql_ast::SetExpr::Select(Box::new(
-                sql_ast::Select {
-                    projection: vec![sql_ast::SelectItem::UnnamedExpr(sql_ast::Expr::Identifier(
-                        sql_ast::Ident::new(rest),
-                    ))],
-                    ..default_select()
-                },
-            ))));
-        }
+    let select_body = if let Some(keyword) = re.find(trimmed) {
+        trimmed[keyword.end()..].trim_start().to_string()
+    } else if is_function_call(trimmed, ctx.dialect_enum) {
+        format!("* FROM {trimmed}")
+    } else {
+        String::new()
+    };
+
+    if !select_body.is_empty() {
+        return Ok(default_query(sql_ast::SetExpr::Select(Box::new(
+            sql_ast::Select {
+                projection: vec![sql_ast::SelectItem::UnnamedExpr(sql_ast::Expr::Identifier(
+                    sql_ast::Ident::new(select_body),
+                ))],
+                ..default_select()
+            },
+        ))));
     }
 
-    Err(
-        Error::new_simple("s-strings representing a table must start with `SELECT `".to_string())
-            .push_hint("this is a limitation by current compiler implementation"),
+    Err(Error::new_simple(
+        "s-strings representing a table must start with `SELECT ` or be a function call"
+            .to_string(),
     )
+    .push_hint(
+        "anything other than a single call `name(...)` can be written as `SELECT * FROM ...`",
+    ))
+}
+
+/// Whether `sql` is exactly one function call, `name(...)`, where the name may
+/// be qualified and quoted. Anything around the call, such as an alias, a second
+/// call or a space before the parenthesis, means it isn't.
+fn is_function_call(sql: &str, dialect: Dialect) -> bool {
+    // Tokenize by the target's rules, so that a parenthesis within a string, a
+    // quoted name or a comment isn't counted.
+    let Some(dialect) = dialect_from_str(dialect.to_string()) else {
+        return false;
+    };
+    let Ok(tokens) = Tokenizer::new(dialect.as_ref(), sql).tokenize() else {
+        return false;
+    };
+
+    let mut rest = tokens.as_slice();
+    while let [Token::Word(_), Token::Period, tail @ ..] = rest {
+        rest = tail;
+    }
+    let [Token::Word(_), Token::LParen, args @ .., Token::RParen] = rest else {
+        return false;
+    };
+
+    // the last parenthesis has to be the one that closes the first
+    let mut depth = 0;
+    for token in args {
+        match token {
+            Token::LParen => depth += 1,
+            Token::RParen if depth == 0 => return false,
+            Token::RParen => depth -= 1,
+            _ => {}
+        }
+    }
+    depth == 0
 }
 
 pub(super) fn translate_query_operator(
@@ -1064,8 +1108,104 @@ mod test {
 
         // A bare `SELECT` with nothing after it is still rejected.
         assert_snapshot!(crate::tests::compile(r#"from s"SELECT""#).unwrap_err(), @"
-        Error: s-strings representing a table must start with `SELECT `
-        ↳ Hint: this is a limitation by current compiler implementation
+        Error: s-strings representing a table must start with `SELECT ` or be a function call
+        ↳ Hint: anything other than a single call `name(...)` can be written as `SELECT * FROM ...`
         ");
+    }
+
+    #[test]
+    fn test_table_sstring_function_call() {
+        let sql = crate::tests::compile(r#"from s"cse(2024, 1, 5)" | aggregate {count this}"#);
+        assert_snapshot!(sql.unwrap(), @"
+        WITH
+        table_0 AS (
+          SELECT
+            *
+          FROM
+            cse(2024, 1, 5)
+        )
+        SELECT
+          COUNT(*)
+        FROM
+          table_0
+        ");
+
+        // Joined under an alias, with arguments passed through a function.
+        assert_snapshot!(crate::tests::compile(r#"
+        let series = a b -> s"generate_series({a}, {b})"
+        from employees
+        join n=(series 1 5) (employees.id == n.generate_series)
+        select {employees.name, n.generate_series}
+        "#).unwrap(), @"
+        WITH
+        table_0 AS (
+          SELECT
+            *
+          FROM
+            generate_series(1, 5)
+        )
+        SELECT
+          employees.name,
+          table_0.generate_series
+        FROM
+          employees
+          INNER JOIN table_0 ON employees.id = table_0.generate_series
+        ");
+
+        assert_snapshot!(crate::tests::compile(r#"
+        from employees
+        append s"main.f(1)"
+        "#).unwrap(), @"
+        SELECT
+          *
+        FROM
+          employees
+        UNION ALL
+        SELECT
+          *
+        FROM
+          main.f(1)
+        ");
+    }
+
+    #[test]
+    fn test_is_function_call() {
+        use super::{is_function_call, Dialect};
+
+        for sql in [
+            "f()",
+            "f(1, g(2), (3))",
+            "main.f(1)",
+            r#""my schema"."f("(1)"#,
+            "f(')', ''')')",
+            "f(1 -- )\n)",
+        ] {
+            assert!(is_function_call(sql, Dialect::Generic), "{sql}");
+        }
+
+        for sql in [
+            "",
+            "f",
+            "f (1)",
+            "(f(1))",
+            "f(1",
+            "f(1))",
+            "f(')",
+            "f(1) AS t",
+            "f(1), g(2)",
+            "f(1) JOIN g(2)",
+            "f(1)(2)",
+            "f(1) -- )",
+            "f(1); g(2)",
+            "SELECTTfoo",
+            "WITH t(a) AS (SELECT 1) SELECT * FROM t",
+        ] {
+            assert!(!is_function_call(sql, Dialect::Generic), "{sql}");
+        }
+
+        // Whether a backslash escapes a quote depends on the target.
+        let sql = r"f('\')')";
+        assert!(is_function_call(sql, Dialect::BigQuery));
+        assert!(!is_function_call(sql, Dialect::Postgres));
     }
 }
