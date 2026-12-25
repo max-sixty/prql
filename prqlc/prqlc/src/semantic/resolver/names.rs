@@ -137,7 +137,13 @@ impl Resolver<'_> {
             0 => {}
 
             // single match, great!
-            1 => return Ok(decls.into_iter().next().unwrap()),
+            1 => {
+                let fq_ident = decls.into_iter().next().unwrap();
+                if is_input_named_as_column(ident, &fq_ident) {
+                    return self.resolve_column_named_like_input(ident);
+                }
+                return Ok(fq_ident);
+            }
 
             // ambiguous
             _ => return Err(ambiguous_error(decls, None)),
@@ -169,11 +175,38 @@ impl Resolver<'_> {
             Ok(inferred_ident) => Ok(inferred_ident),
 
             // Was not able to infer.
-            Err(None) => Err(Error::new_simple(
-                format!("Unknown name `{}`", ident).to_string(),
-            )),
+            Err(None) => Err(unknown_name_error(&ident)),
             Err(Some(msg)) => Err(msg),
         }
+    }
+
+    /// Resolves `this.x` or `that.x`, where `x` is also the name of an input, to
+    /// a column of any of the inputs, just as when no input has that name. Only
+    /// the bare name `x` refers to the input.
+    fn resolve_column_named_like_input(&mut self, ident: &Ident) -> Result<Ident, Error> {
+        let frame = Ident::from_path(ident.path.clone());
+        let inputs = match self.root_mod.module.get(&frame).map(|decl| &decl.kind) {
+            Some(DeclKind::Module(module)) => module.redirects.clone(),
+            _ => Vec::new(),
+        };
+
+        // Look inside each input, since a lookup of `ident` finds the input `x`.
+        let decls: HashSet<Ident> = (inputs.into_iter())
+            .map(|input| frame.clone() + input + Ident::from_name(&ident.name))
+            .flat_map(|column| self.root_mod.module.lookup(&column))
+            .collect();
+
+        let res = match decls.len() {
+            0 => self
+                .resolve_ident_fallback(ident, NS_INFER)
+                .map_err(|e| e.unwrap_or_else(|| unknown_name_error(ident))),
+            1 => Ok(decls.into_iter().next().unwrap()),
+            _ => Err(ambiguous_error(decls, None)),
+        };
+        res.push_hint(format!(
+            "`{ident}` refers to a column; `{}` would refer to the relation",
+            ident.name
+        ))
     }
 
     /// Try lookup of the ident with name replaced. If unsuccessful, recursively retry parent ident.
@@ -377,6 +410,17 @@ fn flatten_wildcard_fields(fields: Vec<Expr>) -> Vec<Expr> {
     res
 }
 
+/// Whether `ident` is `this.x` or `that.x`, and was found to be the input `x`.
+fn is_input_named_as_column(ident: &Ident, fq_ident: &Ident) -> bool {
+    matches!(ident.path.as_slice(), [frame] if frame == NS_THIS || frame == NS_THAT)
+        && fq_ident.name == NS_SELF
+        && fq_ident.path.last() == Some(&ident.name)
+}
+
+fn unknown_name_error(ident: &Ident) -> Error {
+    Error::new_simple(format!("Unknown name `{ident}`"))
+}
+
 fn ambiguous_error(idents: HashSet<Ident>, replace_name: Option<&String>) -> Error {
     let all_this = idents.iter().all(|d| d.starts_with_part(NS_THIS));
 
@@ -465,6 +509,139 @@ mod tests {
           1
         FROM
           t
+        ");
+    }
+
+    // `this.x` is a column even when an input is also named `x` (#6065).
+    #[test]
+    fn test_this_is_a_column_named_like_its_relation() {
+        assert_snapshot!(crate::tests::compile(
+            "from status | derive {k = this.status} | sort {this.status} | select {this.status, k}"
+        ).unwrap(), @"
+        SELECT
+          status,
+          status AS k
+        FROM
+          status
+        ORDER BY
+          status
+        ");
+
+        assert_snapshot!(crate::tests::compile(
+            "from status | filter this.status > 1 | group {this.status} (aggregate {n = count this})"
+        ).unwrap(), @"
+        SELECT
+          status,
+          COUNT(*) AS n
+        FROM
+          status
+        WHERE
+          status > 1
+        GROUP BY
+          status
+        ");
+
+        // `that` works the same way, as does `==`, which expands to both
+        assert_snapshot!(crate::tests::compile(
+            "from orders | join status (this.status == that.status)"
+        ).unwrap(), @"
+        SELECT
+          orders.*,
+          status.*
+        FROM
+          orders
+          INNER JOIN status ON orders.status = status.status
+        ");
+
+        assert_snapshot!(crate::tests::compile(
+            "from orders | join status (==status) | select {orders.id}"
+        ).unwrap(), @"
+        SELECT
+          orders.id
+        FROM
+          orders
+          INNER JOIN status ON orders.status = status.status
+        ");
+
+        // the column can belong to an input other than the one it is named after
+        assert_snapshot!(crate::tests::compile(
+            "from orders | select {id, status} | join status = (from s | select {id, label}) (==id) | select {this.status}"
+        ).unwrap(), @"
+        WITH
+        table_0 AS (
+          SELECT
+            id,
+            label
+          FROM
+            s
+        )
+        SELECT
+          orders.status
+        FROM
+          orders
+          INNER JOIN table_0 ON orders.id = table_0.id
+        ");
+    }
+
+    // A bare name still refers to the relation, as does `this.x.*`.
+    #[test]
+    fn test_bare_name_is_the_relation() {
+        assert_snapshot!(crate::tests::compile(
+            "from status | join b (==id) | select {status}"
+        ).unwrap(), @"
+        SELECT
+          status.*
+        FROM
+          status
+          INNER JOIN b ON status.id = b.id
+        ");
+
+        assert_snapshot!(crate::tests::compile(
+            "from status | join b (==id) | select {this.status.*, this.status.id}"
+        ).unwrap(), @"
+        SELECT
+          status.*,
+          status.id
+        FROM
+          status
+          INNER JOIN b ON status.id = b.id
+        ");
+    }
+
+    #[test]
+    fn test_this_is_not_the_relation() {
+        // either input might have the column
+        assert_snapshot!(crate::tests::compile(
+            "from status | join b (==id) | select {this.status}"
+        ).unwrap_err(), @"
+        Error:
+           ╭─[ :1:39 ]
+           │
+         1 │ from status | join b (==id) | select {this.status}
+           │                                       ─────┬─────
+           │                                            ╰─────── Ambiguous name
+           │
+           │ Help: could be any of: b.status, status.status
+           │
+           │ Note: `this.status` refers to a column; `status` would refer to the relation
+        ───╯
+        ");
+
+        // no input has the column
+        assert_snapshot!(crate::tests::compile(
+            "from status | select {id} | select {this.status}"
+        ).unwrap_err(), @"
+        Error:
+           ╭─[ :1:37 ]
+           │
+         1 │ from status | select {id} | select {this.status}
+           │                                     ─────┬─────
+           │                                          ╰─────── Unknown name `this.status`
+           │
+           │ Help: `this.status` refers to a column; `status` would refer to the relation
+           │
+           │ Note: available columns: status.id
+        ───╯
         ");
     }
 }

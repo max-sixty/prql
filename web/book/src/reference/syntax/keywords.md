@@ -46,6 +46,15 @@ from invoices
 derive t = this.time
 ```
 
+Similarly, `this.status` always refers to a column, even when a relation is also
+named `status`. The bare name `status` would refer to all of that relation's
+columns:
+
+```prql
+from status
+select {this.id, this.status}
+```
+
 ## Wildcards (`.*`)
 
 A relation name followed by `.*` refers to all of that relation's columns:

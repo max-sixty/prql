@@ -24,6 +24,12 @@
 - _Breaking_: The compile target `sql.glaredb` has been removed, since it was
   never tested after GlareDB's full rewrite, and GlareDB seems to be no longer
   maintained. (@eitsupi, #6172)
+- _Breaking_: `this.x` and `that.x` always refer to a column, even when a
+  relation is also named `x`: `from status | select {this.status}` compiles to
+  `SELECT status` rather than `SELECT *`. Results can change without an error,
+  including in `group this.status (take 1)` and `select !{this.status}`. To
+  refer to all of the relation's columns, use the bare name `status`, or
+  `status.*`. (@max-sixty, #6065)
 
 **Features**:
 

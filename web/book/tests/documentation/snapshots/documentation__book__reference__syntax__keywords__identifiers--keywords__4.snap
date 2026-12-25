@@ -1,0 +1,9 @@
+---
+source: web/book/tests/documentation/book.rs
+expression: "from status\nselect {this.id, this.status}\n"
+---
+SELECT
+  id,
+  status
+FROM
+  status
