@@ -171,9 +171,10 @@ impl PlFold for Flattener {
                         // in scope for downstream transforms in the outer pipeline. Per the PRQL
                         // spec a join retains the left (input) side's order, so snapshot the
                         // input's sort and restore it after folding the kind.
+                        // Take it, because the sub-pipeline doesn't have those columns either.
                         let input_sort =
                             matches!(kind, TransformKind::Join { .. } | TransformKind::Append(_))
-                                .then(|| self.sort.clone());
+                                .then(|| std::mem::take(&mut self.sort));
 
                         let kind = fold_transform_kind(self, kind)?;
 
