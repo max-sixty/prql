@@ -440,6 +440,9 @@
   previously raised an internal compiler error, or gave wrong values from window
   functions. A relation passed to `join` or `append` no longer inherits the
   outer pipeline's sort and partition. (@max-sixty, #6723)
+- A transform passed where a value is expected, as in
+  `aggregate (sort x | take 1)`, is reported at the argument, with the name of
+  the function and param that received it. (@max-sixty, #6724)
 
 **Documentation**:
 
