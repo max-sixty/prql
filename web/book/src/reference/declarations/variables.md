@@ -2,7 +2,8 @@
 
 Variables assign a name — say `x` — to an expression, like in most programming
 languages. The name can then be used in any expression, acting as a substitute
-for the expression `x`.
+for the expression `x`. A column that is only a variable, such as `my_name` in
+`select {id, my_name}`, is also named after it.
 
 Syntactically, variables can take 3 forms.
 

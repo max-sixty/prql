@@ -29,6 +29,11 @@ pub struct Resolver<'a> {
     /// that call alone and not to its arguments.
     in_pipeline_step: bool,
 
+    /// Set while resolving an expression that becomes a column, so a variable
+    /// gives the column its name. The next `fold_expr` takes it, so it doesn't
+    /// apply to the operands of that expression.
+    in_column_position: bool,
+
     /// Aliases declared by the tuples currently being resolved, innermost last.
     ///
     /// Tuple fields are resolved one at a time and each alias is inserted into
@@ -52,6 +57,7 @@ impl Resolver<'_> {
             default_namespace: None,
             in_func_call_name: false,
             in_pipeline_step: false,
+            in_column_position: false,
             in_flight_tuple_aliases: Vec::new(),
             id: IdGenerator::new(),
         }

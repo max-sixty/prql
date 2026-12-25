@@ -241,6 +241,16 @@ impl Resolver<'_> {
 
         let has_relations = !relations.is_empty();
 
+        // whether an argument, or a field of a tuple argument, becomes a column
+        let (arg_is_column, field_is_column) = match &closure.body.kind {
+            ExprKind::Internal(name) => {
+                let is_column =
+                    matches!(name.as_str(), "select" | "derive" | "aggregate" | "group");
+                (is_column, is_column)
+            }
+            _ => (false, true),
+        };
+
         // resolve relational args
         if has_relations {
             self.root_mod.module.shadow(NS_THIS);
@@ -321,6 +331,7 @@ impl Resolver<'_> {
                     let mut fields_new = Vec::with_capacity(fields.len());
                     self.in_flight_tuple_aliases.push(Vec::new());
                     for field in fields {
+                        self.in_column_position = field_is_column;
                         let field = self.fold_within_namespace(field, param)?;
 
                         // add aliased columns into scope
@@ -341,6 +352,7 @@ impl Resolver<'_> {
                     arg.kind = ExprKind::Tuple(fields_new);
                 }
 
+                self.in_column_position = arg_is_column;
                 arg = self
                     .fold_and_type_check(arg, param, func_name)?
                     .unwrap_or_else(|a| {

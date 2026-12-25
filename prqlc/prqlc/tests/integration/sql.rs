@@ -7327,7 +7327,7 @@ fn test_import() {
     )
     .unwrap(), @"
     SELECT
-      1
+      1 AS a
     FROM
       x
     ");

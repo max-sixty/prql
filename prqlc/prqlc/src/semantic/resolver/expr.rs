@@ -6,7 +6,7 @@ use crate::ir::pl::PlFold;
 use crate::pr::{Ty, TyKind, TyTupleField};
 use crate::semantic::resolver::{flatten, types, Resolver};
 use crate::semantic::{
-    write_pl, NS_INFER, NS_SELF, NS_SHADOWING_COL, NS_THAT, NS_THIS, STD_LIB_SOURCE_ID,
+    write_pl, NS_INFER, NS_PARAM, NS_SELF, NS_SHADOWING_COL, NS_THAT, NS_THIS, STD_LIB_SOURCE_ID,
 };
 use crate::utils::IdGenerator;
 use crate::Result;
@@ -72,6 +72,7 @@ impl pl::PlFold for Resolver<'_> {
     fn fold_expr(&mut self, node: pl::Expr) -> Result<pl::Expr> {
         // Only the expression folded right after the flag is set is the step.
         let is_pipeline_step = std::mem::take(&mut self.in_pipeline_step);
+        let is_column = std::mem::take(&mut self.in_column_position);
 
         if node.id.is_some() && !matches!(node.kind, pl::ExprKind::Func(_)) {
             return Ok(node);
@@ -169,7 +170,24 @@ impl pl::PlFold for Resolver<'_> {
                                 self.fold_expr(expr)?
                             }
                         }
-                        _ => self.fold_expr(expr.as_ref().clone())?,
+                        _ => {
+                            let mut value = self.fold_expr(expr.as_ref().clone())?;
+
+                            // `select {n}` is `select {n = n}` when `n` is a variable.
+                            // A tuple is many columns, and a function's parameter
+                            // isn't a name that the caller knows.
+                            let names_column = is_column
+                                && node.alias.is_none()
+                                && !value.kind.is_tuple()
+                                && fq_ident.path.first().is_none_or(|p| p != NS_PARAM);
+                            if names_column {
+                                value.alias = value.alias.or(Some(ident.name));
+                                // all references share the id of the variable's value,
+                                // but this one is a column of its own
+                                value.id = Some(id);
+                            }
+                            value
+                        }
                     },
 
                     DeclKind::InstanceOf(_, ty) => {
@@ -257,7 +275,13 @@ impl pl::PlFold for Resolver<'_> {
             pl::ExprKind::Func(closure) => self.fold_function(closure, span)?,
 
             pl::ExprKind::Tuple(exprs) => {
-                let exprs = self.fold_exprs(exprs)?;
+                let exprs: Vec<_> = exprs
+                    .into_iter()
+                    .map(|e| {
+                        self.in_column_position = true;
+                        self.fold_expr(e)
+                    })
+                    .try_collect()?;
 
                 // flatten
                 let exprs = exprs

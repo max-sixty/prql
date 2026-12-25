@@ -462,9 +462,153 @@ mod tests {
         "#;
         assert_snapshot!(crate::tests::compile(query).unwrap(), @"
         SELECT
-          1
+          1 AS x
         FROM
           t
+        ");
+    }
+
+    /// #3853
+    #[test]
+    fn test_variable_names_its_column() {
+        assert_snapshot!(crate::tests::compile("
+        let name = 'asdf'
+        let foo = (from sometable | select {id, name})
+        from sometable2 | join foo (==id) | select {sometable2.id, foo.name}
+        ").unwrap(), @"
+        WITH
+        foo AS (
+          SELECT
+            id,
+            'asdf' AS name
+          FROM
+            sometable
+        )
+        SELECT
+          sometable2.id,
+          foo.name
+        FROM
+          sometable2
+          INNER JOIN foo ON sometable2.id = foo.id
+        ");
+
+        // without a tuple
+        assert_snapshot!(crate::tests::compile("
+        module m { let n = 1 }
+        from t | select m.n
+        ").unwrap(), @"
+        SELECT
+          1 AS n
+        FROM
+          t
+        ");
+
+        // a group key and an aggregated column
+        assert_snapshot!(crate::tests::compile("
+        let n = 1
+        let k = 'x'
+        from t | group {n} (aggregate {k, c = count this})
+        ").unwrap(), @"
+        SELECT
+          1 AS n,
+          'x' AS k,
+          COUNT(*) AS c
+        FROM
+          t
+        GROUP BY
+          1
+        ");
+
+        // each reference is a column of its own
+        assert_snapshot!(crate::tests::compile("
+        let n = 1
+        from t | select {n, m = n}
+        ").unwrap(), @"
+        SELECT
+          1 AS n,
+          1 AS m
+        FROM
+          t
+        ");
+
+        // `n` is still the variable, but `this.n` is now its column
+        assert_snapshot!(crate::tests::compile("
+        let n = 1
+        from t | select {id, n} | filter this.n == n
+        ").unwrap(), @"
+        WITH
+        table_0 AS (
+          SELECT
+            id,
+            1 AS n
+          FROM
+            t
+        )
+        SELECT
+          id,
+          n
+        FROM
+          table_0
+        WHERE
+          n = 1
+        ");
+
+        // relation literals
+        assert_snapshot!(crate::tests::compile("
+        let n = 1
+        from [{id = 5, n}]
+        ").unwrap(), @"
+        WITH
+        table_0 AS (
+          SELECT
+            5 AS id, 1 AS n)
+        SELECT
+          id,
+          n
+        FROM
+          table_0
+        ");
+    }
+
+    #[test]
+    fn test_variable_does_not_name_other_columns() {
+        // a function's parameter, an operand, and a tuple
+        assert_snapshot!(crate::tests::compile("
+        let n = 1
+        let cols = {a = 3, 4}
+        let id_and = column rel -> select {id, column} rel
+        from t | id_and n | derive {n + 1, cols}
+        ").unwrap(), @"
+        SELECT
+          id,
+          1,
+          1 + 1,
+          3 AS a,
+          4
+        FROM
+          t
+        ");
+
+        // `sort` has no columns to name, so `this.n` is the table's
+        assert_snapshot!(crate::tests::compile("
+        let n = 1
+        from t | sort {n, this.n}
+        ").unwrap(), @"
+        WITH
+        table_0 AS (
+          SELECT
+            *,
+            1 AS _expr_0
+          FROM
+            t
+        )
+        SELECT
+          *
+        FROM
+          table_0
+        ORDER BY
+          _expr_0,
+          n
         ");
     }
 }

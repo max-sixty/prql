@@ -4,6 +4,11 @@
 
 **Language**:
 
+- _Breaking_: A column that is only a variable is now named after it: with
+  `let n = 1`, `select {id, n}` compiles to `SELECT id, 1 AS n`, not
+  `SELECT id, 1`. This is the same as `select {id, n = n}`, so if the table also
+  has a column `n`, a `sort` or a `this.n` in the same query might now read the
+  variable's value. Another alias, such as `default_n = n`, avoids that.
 - Report duplicate `import` definitions as an error rather than silently keeping
   the last one. `import a.b` followed by `import c.b` now reports
   `duplicate declarations of b`, matching `let` and `type`; use `import d = c.b`
