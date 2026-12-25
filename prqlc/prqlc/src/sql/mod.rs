@@ -96,6 +96,10 @@ struct QueryOpts {
 
     /// True when translating function that will have an OVER clause.
     pub window_function: bool,
+
+    /// True when a column was qualified because an alias in the projection shadows it,
+    /// even though `omit_ident_prefix` is set.
+    pub has_qualified_shadowed: bool,
 }
 
 impl Default for QueryOpts {
@@ -106,6 +110,7 @@ impl Default for QueryOpts {
             allow_ctes: true,
             allow_stars: true,
             window_function: false,
+            has_qualified_shadowed: false,
         }
     }
 }
