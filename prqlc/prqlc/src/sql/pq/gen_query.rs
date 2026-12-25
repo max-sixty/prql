@@ -347,11 +347,24 @@ fn compile_loop(
 }
 
 fn ensure_names(transforms: &[pq::SqlTransform], ctx: &mut AnchorContext) {
+    // The SELECT of a set operation doesn't include the computed columns that are
+    // only sorted by, so they have no name that ORDER BY could refer to.
+    let is_set_operation = transforms.iter().any(|t| t.is_set_operation());
+    let selected: Vec<rq::CId> = (transforms.iter())
+        .filter_map(|t| t.as_super()?.as_select())
+        .flatten()
+        .copied()
+        .collect();
+
     for t in transforms {
         if let pq::SqlTransform::Super(rq::Transform::Sort(columns))
         | pq::SqlTransform::Sort(columns) = t
         {
             for r in columns {
+                let is_compute = ctx.column_decls[&r.column].is_compute();
+                if is_set_operation && is_compute && !selected.contains(&r.column) {
+                    continue;
+                }
                 ctx.ensure_column_name(r.column);
             }
         }

@@ -198,6 +198,7 @@ fn translate_select_pipeline(
             sorts
                 .iter()
                 .map(|s| translate_column_sort(s, ctx))
+                .filter_ok(|s| !is_constant_sort(s))
                 .try_collect()
         })
         .transpose()?

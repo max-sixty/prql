@@ -1263,12 +1263,27 @@ fn try_into_window_frame(frame: WindowFrame<rq::Expr>) -> Result<sql_ast::Window
     })
 }
 
+/// Whether an expression of `ORDER BY` is a constant. This has no effect on the
+/// order, but a number would be read as the position of a column.
+pub(super) fn is_constant_sort(sort: &OrderByExpr) -> bool {
+    matches!(sort.expr, sql_ast::Expr::Value(_)) || sort.expr.to_string().parse::<f64>().is_ok()
+}
+
 pub(super) fn translate_column_sort(
     sort: &ColumnSort<rq::CId>,
     ctx: &mut Context,
 ) -> Result<OrderByExpr> {
+    // A computed column that isn't selected, because a set operation follows, has
+    // no name (see `ensure_names`), so it has to be written out.
+    let is_unnamed = ctx.anchor.column_decls[&sort.column].is_compute()
+        && !ctx.anchor.column_names.contains_key(&sort.column);
+    let pre_projection = ctx.query.pre_projection;
+    ctx.query.pre_projection |= is_unnamed;
+    let expr = translate_cid(sort.column, ctx)?.into_ast();
+    ctx.query.pre_projection = pre_projection;
+
     Ok(OrderByExpr {
-        expr: translate_cid(sort.column, ctx)?.into_ast(),
+        expr,
         options: sqlparser::ast::OrderByOptions {
             sort: if matches!(sort.direction, SortDirection::Asc) {
                 None // default order is ASC, so there is no need to emit it
