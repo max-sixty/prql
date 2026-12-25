@@ -13,9 +13,11 @@ use crate::semantic::{write_pl, NS_PARAM, NS_THAT, NS_THIS};
 use crate::Result;
 use crate::{Error, Reason, Span, WithErrorInfo};
 
-/// Limit on function bodies materialized inside one another. Real queries stay
-/// far below it; a recursive function would otherwise never stop expanding.
-const MAX_MATERIALIZE_DEPTH: usize = 32;
+/// Limit on a function being materialized inside its own body, which a
+/// recursive function would otherwise do until the stack overflows. It's above
+/// one because passing a function to itself, as in `apply (apply f) x`, nests it
+/// without recursing.
+const MAX_SELF_NESTING: usize = 16;
 
 impl Resolver<'_> {
     pub fn fold_function(&mut self, closure: Box<Func>, span: Option<Span>) -> Result<Expr> {
@@ -96,16 +98,18 @@ impl Resolver<'_> {
             }
         } else {
             // base case: materialize
-            if self.materialize_depth >= MAX_MATERIALIZE_DEPTH {
+            let name = closure.name_hint.clone();
+            let nesting = self.materializing.iter().filter(|n| **n == name).count();
+            if name.is_some() && nesting >= MAX_SELF_NESTING {
                 return Err(Error::new_simple(format!(
                     "function `{}` is nested too deeply; recursive functions are not supported",
                     closure.as_debug_name()
                 ))
                 .with_span(span));
             }
-            self.materialize_depth += 1;
+            self.materializing.push(name);
             let res = self.materialize_function(closure);
-            self.materialize_depth -= 1;
+            self.materializing.pop();
             res?
         };
 

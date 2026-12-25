@@ -1205,12 +1205,29 @@ fn test_recursive_function() {
 
 #[test]
 fn test_deeply_nested_functions() {
-    // Functions that call each other without recursing still compile.
+    // Functions that call each other without recursing still compile, however
+    // many there are.
     let mut prql = "let f0 = x -> x + 1\n".to_string();
-    for i in 1..20 {
+    for i in 1..40 {
         prql += &format!("let f{i} = x -> f{} x\n", i - 1);
     }
-    prql += "from a\nselect { y = f19 b }\n";
+    prql += "from a\nselect { y = f39 b }\n";
 
     assert!(compile(&prql).unwrap().contains("b + 1 AS y"));
+}
+
+#[test]
+fn test_function_passed_to_itself() {
+    // `twice` is materialized inside its own body, but isn't recursive.
+    assert_snapshot!(compile(r###"
+    let twice = g <func> x -> g (g x)
+    let inc = x -> x + 1
+    from a
+    select { y = twice (twice inc) b }
+    "###).unwrap(), @"
+    SELECT
+      b + 1 + 1 + 1 + 1 AS y
+    FROM
+      a
+    ");
 }

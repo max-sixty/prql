@@ -1,4 +1,5 @@
 use crate::ir::decl::RootModule;
+use crate::ir::pl::Ident;
 use crate::utils::IdGenerator;
 
 mod expr;
@@ -41,10 +42,10 @@ pub struct Resolver<'a> {
     /// first error aborts the whole resolve and drops the resolver.
     in_flight_tuple_aliases: Vec<Vec<String>>,
 
-    /// How many function bodies are being materialized inside one another.
-    /// Bounded, so a recursive function reports an error instead of
-    /// overflowing the stack.
-    materialize_depth: usize,
+    /// Names of the functions whose bodies are being materialized, outermost
+    /// first. Bounds how often a function can appear inside itself, so a
+    /// recursive function reports an error instead of overflowing the stack.
+    materializing: Vec<Option<Ident>>,
 
     pub id: IdGenerator<usize>,
 }
@@ -58,7 +59,7 @@ impl Resolver<'_> {
             in_func_call_name: false,
             in_pipeline_step: false,
             in_flight_tuple_aliases: Vec::new(),
-            materialize_depth: 0,
+            materializing: Vec::new(),
             id: IdGenerator::new(),
         }
     }
