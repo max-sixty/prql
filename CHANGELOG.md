@@ -67,6 +67,8 @@
   `(sum (case [...])) * 100`, stays in the grouped `SELECT` rather than moving
   into a CTE without a `GROUP BY`, which produced invalid SQL. (@jayspyroyale,
   #6677)
+- A recursive function reports an error rather than crashing the compiler with a
+  stack overflow. (@jayspyroyale, #6679)
 - On `sql.mssql`, date, time and timestamp literals compile to
   `CAST('…' AS DATE)`, `TIME`, `DATETIME2` or (with an offset) `DATETIMEOFFSET`,
   and adding an interval to a date compiles to `DATEADD`. On `sql.sqlite`,
