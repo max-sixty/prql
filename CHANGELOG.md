@@ -436,6 +436,10 @@
   ``unexpected `,` inside parentheses`` with a hint on how calls, pipelines and
   tuples are written. It previously listed every token that could have followed.
   (@max-sixty, #6721)
+- A `group` inside another `group` is partitioned by the outer keys too. It
+  previously raised an internal compiler error, or gave wrong values from window
+  functions. A relation passed to `join` or `append` no longer inherits the
+  outer pipeline's sort and partition. (@max-sixty, #6723)
 
 **Documentation**:
 
