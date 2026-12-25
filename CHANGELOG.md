@@ -443,6 +443,10 @@
 - A transform passed where a value is expected, as in
   `aggregate (sort x | take 1)`, is reported at the argument, with the name of
   the function and param that received it. (@max-sixty, #6724)
+- A module named where a table is expected, such as ``from `math` `` or a bare
+  `std`, reports ``expected a table or query, but found module `std.math` ``,
+  with a hint for reaching a table of that name. It previously gave an internal
+  compiler error. (@max-sixty, #6725)
 
 **Documentation**:
 

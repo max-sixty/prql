@@ -153,12 +153,13 @@ fn just_std() {
     std
     "###).unwrap_err(), @"
     Error:
-       ╭─[ :1:1 ]
+       ╭─[ :2:5 ]
        │
-     1 │ ╭─▶
-     2 │ ├─▶     std
-       │ │
-       │ ╰───────────── internal compiler error; tracked at https://github.com/PRQL/prql/issues/4474
+     2 │     std
+       │     ─┬─
+       │      ╰─── expected a table or query, but found module `std`
+       │
+       │ Help: a table of that name can be declared with `let t = default_db.std`
     ───╯
     ");
 }
