@@ -13,10 +13,11 @@ use super::gen_expr::*;
 use super::gen_projection::*;
 use super::operators::translate_operator;
 use super::pq::ast::{Cte, CteKind, RelationExpr, RelationExprKind, SqlRelation, SqlTransform};
+use super::pq::context::{ColumnDecl, RIId};
 use super::{Context, Dialect};
 use crate::debug;
 use crate::ir::pl::{JoinSide, Literal};
-use crate::ir::rq::{CId, Expr, ExprKind, RelationLiteral, RelationalQuery};
+use crate::ir::rq::{CId, Expr, ExprKind, RelationColumn, RelationLiteral, RelationalQuery};
 use crate::utils::{BreakUp, Pluck};
 use crate::{Error, Result, WithErrorInfo};
 use prqlc_parser::generic::InterpolateItem;
@@ -80,6 +81,7 @@ fn translate_select_pipeline(
     ctx.query.omit_ident_prefix = table_count == 1;
     ctx.query.pre_projection = true;
 
+    let from_riid = pipeline.iter().find_map(|t| t.as_from()).map(|r| r.riid);
     let mut from: Vec<_> = pipeline
         .pluck(|t| t.into_from())
         .into_iter()
@@ -113,13 +115,24 @@ fn translate_select_pipeline(
         .into_iter()
         .exactly_one()
         .unwrap();
-    let projection = translate_wildcards(&ctx.anchor, projection);
+    let selected = projection.clone();
+    let projection = translate_wildcards(&ctx.anchor, projection, true);
     let mut projection = translate_select_items(projection.0, projection.1, ctx)?;
 
     let order_by = pipeline.pluck(|t| t.into_sort());
     let takes = pipeline.pluck(|t| t.into_take());
     let is_distinct = pipeline.iter().any(|t| matches!(t, SqlTransform::Distinct));
     let distinct_ons = pipeline.pluck(|t| t.into_distinct_on());
+
+    // Shadowed columns have to be qualified, which a path such as `file.csv` can't do.
+    if table_count == 1
+        && (order_by.last().into_iter().flatten().map(|s| s.column))
+            .chain(distinct_ons.iter().flatten().copied())
+            .any(|cid| is_shadowed(cid, &projection, ctx))
+    {
+        ensure_qualifier(&mut from, from_riid, ctx);
+    }
+
     let distinct = if is_distinct {
         Some(sql_ast::Distinct::Distinct)
     } else if !distinct_ons.is_empty() {
@@ -129,12 +142,17 @@ fn translate_select_pipeline(
                 .exactly_one()
                 .unwrap()
                 .into_iter()
-                .map(|id| translate_cid(id, ctx).map(|x| x.into_ast()))
+                .map(|id| {
+                    ctx.query.omit_ident_prefix =
+                        table_count == 1 && !is_shadowed(id, &projection, ctx);
+                    translate_cid(id, ctx).map(|x| x.into_ast())
+                })
                 .collect::<Result<Vec<_>>>()?,
         ))
     } else {
         None
     };
+    ctx.query.omit_ident_prefix = table_count == 1;
 
     // When we have DISTINCT ON, we must have at least a wildcard in the projection
     // (PostgreSQL requires DISTINCT ON to have a non-empty SELECT list)
@@ -197,11 +215,20 @@ fn translate_select_pipeline(
         .map(|sorts| {
             sorts
                 .iter()
-                .map(|s| translate_column_sort(s, ctx))
+                .map(|s| {
+                    // An alias in the projection takes precedence over a column of
+                    // the same name, so that column has to be qualified.
+                    ctx.query.omit_ident_prefix =
+                        table_count == 1 && !is_shadowed(s.column, &projection, ctx);
+                    // A column that isn't selected has no alias to refer to.
+                    ctx.query.pre_projection = !selected.contains(&s.column);
+                    translate_column_sort(s, ctx)
+                })
                 .try_collect()
         })
         .transpose()?
         .unwrap_or_default();
+    ctx.query.pre_projection = false;
 
     let (fetch, limit) = if ctx.dialect.use_fetch() {
         (limit.map(|l| fetch_of_i64(l, ctx)), None)
@@ -278,6 +305,32 @@ fn translate_select_pipeline(
     })
 }
 
+/// Gives the only relation of a query an alias if its name is a path.
+fn ensure_qualifier(from: &mut [TableWithJoins], riid: Option<RIId>, ctx: &mut Context) {
+    let Some(instance) = riid.and_then(|r| ctx.anchor.relation_instances.get_mut(&r)) else {
+        return;
+    };
+    let name = &mut instance.table_ref.name;
+    if name.as_ref().is_some_and(|n| n.contains('.')) {
+        *name = Some(ctx.anchor.table_name.gen());
+        let new_alias = translate_table_alias(name.clone(), ctx);
+        if let Some(TableFactor::Table { alias, .. }) = from.first_mut().map(|f| &mut f.relation) {
+            *alias = new_alias;
+        }
+    }
+}
+
+/// True iff `cid` is a column of a relation and the projection uses its name as an alias.
+fn is_shadowed(cid: CId, projection: &[SelectItem], ctx: &Context) -> bool {
+    let ColumnDecl::RelationColumn(_, _, RelationColumn::Single(Some(name))) =
+        &ctx.anchor.column_decls[&cid]
+    else {
+        return false;
+    };
+    (projection.iter())
+        .any(|item| matches!(item, SelectItem::ExprWithAlias { alias, .. } if alias.value.eq_ignore_ascii_case(name)))
+}
+
 fn translate_set_ops_pipeline(
     mut top: sql_ast::Query,
     mut pipeline: Vec<Transform>,
@@ -316,14 +369,13 @@ fn translate_set_ops_pipeline(
         let left = query_to_set_expr(top, context);
 
         // Right hand side (aka bottom)
+        let projection = translate_all_columns(&bottom.riid, context);
         let right_rel = translate_relation_expr(bottom, context)?;
         let right = if let TableFactor::Derived { subquery, .. } = right_rel {
             query_to_set_expr(*subquery, context)
         } else {
             Box::new(SetExpr::Select(Box::new(sql_ast::Select {
-                projection: vec![SelectItem::Wildcard(
-                    sql_ast::WildcardAdditionalOptions::default(),
-                )],
+                projection,
                 from: vec![TableWithJoins {
                     relation: right_rel,
                     joins: vec![],
@@ -349,6 +401,33 @@ fn translate_set_ops_pipeline(
     }
 
     Ok(top)
+}
+
+/// Selects all columns of a relation, except for those that it has only for sorting.
+fn translate_all_columns(riid: &RIId, ctx: &mut Context) -> Vec<SelectItem> {
+    let instance = &ctx.anchor.relation_instances[riid];
+    if instance.hidden_cids.is_empty() {
+        return vec![SelectItem::Wildcard(Default::default())];
+    }
+
+    // not all dialects can exclude columns from a wildcard, so prefer the names
+    let names = (instance.original_cids.iter())
+        .map(|cid| match &ctx.anchor.column_decls[cid] {
+            ColumnDecl::RelationColumn(_, _, RelationColumn::Single(name)) => name.clone(),
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>();
+    if let Some(names) = names {
+        return (names.into_iter())
+            .map(|name| {
+                SelectItem::UnnamedExpr(sql_ast::Expr::Identifier(translate_ident_part(name, ctx)))
+            })
+            .collect();
+    }
+
+    let hidden = instance.hidden_cids.iter().cloned().collect();
+    let excluded = translate_exclude(ctx, hidden);
+    vec![SelectItem::Wildcard(excluded.unwrap_or_default())]
 }
 
 fn translate_relation_expr(relation_expr: RelationExpr, ctx: &mut Context) -> Result<TableFactor> {
@@ -1028,7 +1107,7 @@ mod test {
         FROM
           table_2
         ORDER BY
-          g
+          a
         ");
     }
 

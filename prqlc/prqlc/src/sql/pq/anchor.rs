@@ -237,6 +237,15 @@ pub(super) fn anchor_split(
 
     log::debug!("split pipeline, first pipeline output: {cols_at_split:?}");
 
+    // columns that are either selected by a wildcard or not at all
+    let selected = (atomic.iter()).find_map(|t| t.as_super().and_then(|t| t.as_select()));
+    let referenced = CidCollector::collect_references(&preceding, &atomic);
+    let only_in_wildcard = |cid: &CId, ctx: &AnchorContext| {
+        !referenced.contains(cid)
+            && ctx.is_in_wildcard(cid, cols_at_split)
+            && selected.is_some_and(|s| s.contains(cid) && ctx.is_in_wildcard(cid, s))
+    };
+
     // redefine columns of the atomic pipeline
     let mut cid_redirects = HashMap::<CId, CId>::new();
     let mut new_columns = Vec::new();
@@ -248,7 +257,7 @@ pub(super) fn anchor_split(
 
         let mut new_name = old_name;
         if let Some(new) = &mut new_name {
-            if used_new_names.contains(new) {
+            if used_new_names.contains(new) && !only_in_wildcard(old_cid, ctx) {
                 *new = ctx.col_name.gen();
                 ctx.column_names.insert(*old_cid, new.clone());
             }
@@ -659,6 +668,22 @@ impl CidCollector {
         collector.cids
     }
 
+    /// Collects the columns that `preceding` sorts by or that `atomic` uses for anything
+    /// but its SELECT.
+    fn collect_references(preceding: &[SqlTransform], atomic: &[SqlTransform]) -> Vec<CId> {
+        use SqlTransform::Super;
+
+        let sorts = (preceding.iter())
+            .filter(|t| matches!(t, Super(Transform::Sort(_)) | SqlTransform::Sort(_)));
+        let uses = (atomic.iter()).filter(|t| !matches!(t, Super(Transform::Select(_))));
+
+        let mut collector = CidCollector::default();
+        collector
+            .fold_sql_transforms(sorts.chain(uses).cloned().collect())
+            .unwrap();
+        collector.cids
+    }
+
     pub fn collect_t(t: Transform) -> (Transform, Vec<CId>) {
         let mut collector = CidCollector::default();
         let t = collector.fold_transform(t).unwrap();
@@ -670,6 +695,16 @@ impl RqFold for CidCollector {
     fn fold_cid(&mut self, cid: CId) -> Result<CId> {
         self.cids.push(cid);
         Ok(cid)
+    }
+}
+
+impl PqMapper<RIId, RIId, Transform, Transform> for CidCollector {
+    fn fold_rel(&mut self, rel: RIId) -> Result<RIId> {
+        Ok(rel)
+    }
+
+    fn fold_super(&mut self, sup: Transform) -> Result<Transform> {
+        self.fold_transform(sup)
     }
 }
 

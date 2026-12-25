@@ -75,6 +75,9 @@ pub struct RelationInstance {
 
     /// All of cids pulled in when using a wildcard
     pub original_cids: Vec<CId>,
+
+    /// Columns that the relation contains only because it is sorted by them.
+    pub hidden_cids: Vec<CId>,
 }
 
 impl RelationStatus {
@@ -164,6 +167,7 @@ impl AnchorContext {
             table_ref,
             cid_redirects,
             original_cids,
+            hidden_cids: Vec::new(),
         };
 
         self.relation_instances.insert(riid, relation_instance);
@@ -188,6 +192,17 @@ impl AnchorContext {
 
         let entry = self.column_names.entry(cid);
         Some(entry.or_insert_with(|| self.col_name.gen()))
+    }
+
+    /// True iff `cid` is a column of a relation whose wildcard is among `columns`.
+    pub(super) fn is_in_wildcard(&self, cid: &CId, columns: &[CId]) -> bool {
+        let ColumnDecl::RelationColumn(riid, _, _) = &self.column_decls[cid] else {
+            return false;
+        };
+        (columns.iter()).any(|c| {
+            matches!(&self.column_decls[c],
+                ColumnDecl::RelationColumn(r, _, RelationColumn::Wildcard) if r == riid)
+        })
     }
 
     pub(super) fn load_names(
