@@ -432,6 +432,10 @@
 - A string literal that ends in a backslash, such as `'C:\\'`, no longer adds
   spaces inside the next literal. SQL that contains a backslash before a quote
   is now returned unformatted. (@max-sixty, #6720)
+- A comma inside parentheses, as in `round(a, 2)`, reports
+  ``unexpected `,` inside parentheses`` with a hint on how calls, pipelines and
+  tuples are written. It previously listed every token that could have followed.
+  (@max-sixty, #6721)
 
 **Documentation**:
 
