@@ -21,6 +21,13 @@
 - Move all standard types into a dedicated `std.types` submodule in order to
   disambiguate between `type text` - `module text` and `type date` -
   `module date`. (@kgutwin, #6155)
+- _Breaking_: A `sort` inside `window (...)` orders only that window, and the
+  order from before the window returns after it.
+  `sort value | window rolling:3 (sort id | derive {...})` previously ended with
+  `ORDER BY id`, and a later `take` or window function used `id` too; they now
+  use `value`. Queries that relied on the inner `sort` still compile, but can
+  return rows in another order, or different rows from a `take`; adding a `sort`
+  after the window restores the previous result. (#3619)
 - _Breaking_: The compile target `sql.glaredb` has been removed, since it was
   never tested after GlareDB's full rewrite, and GlareDB seems to be no longer
   maintained. (@eitsupi, #6172)

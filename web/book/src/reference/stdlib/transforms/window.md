@@ -83,7 +83,11 @@ window range:-2..0 (
   sort time_id
   derive {sma3range = average value}
 )
+sort time_id
 ```
+
+The `sort` inside each `window` orders only that window, so the last `sort` is
+what orders the result.
 
 | time_id | value | sma3rows | sma3range |
 | ------- | ----- | -------- | --------- |

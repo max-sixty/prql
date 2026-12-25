@@ -47,6 +47,32 @@ impl Flattener {
         let mut f = Flattener::default();
         f.fold_expr(expr).unwrap()
     }
+
+    /// Returns whether a flattened window body contains a sort, and whether it
+    /// contains a group or an aggregate, which reset the order. `input_id` is the
+    /// id of the window's input, where the body starts.
+    fn inspect_window_body(&self, mut body: &Expr, input_id: Option<usize>) -> (bool, bool) {
+        let (mut has_sort, mut resets_order) = (false, false);
+        while body.id != input_id {
+            let ExprKind::TransformCall(call) = &body.kind else {
+                break;
+            };
+            has_sort |= matches!(*call.kind, TransformKind::Sort { .. });
+            // Within an outer group, every transform has that group's partition.
+            resets_order |= matches!(*call.kind, TransformKind::Aggregate { .. })
+                || (self.partition.is_none()
+                    && call
+                        .partition
+                        .as_ref()
+                        .is_some_and(|by| !is_empty_tuple(by)));
+            body = &call.input;
+        }
+        (has_sort, resets_order)
+    }
+}
+
+fn is_empty_tuple(expr: &Expr) -> bool {
+    matches!(expr.kind, ExprKind::Tuple(ref fields) if fields.is_empty())
 }
 
 impl PlFold for Flattener {
@@ -80,8 +106,7 @@ impl PlFold for Flattener {
                         // Only reset the order if there's an actual partition. An
                         // empty group {} keeps the order (#5100), both for the final
                         // query and for window functions inside and after it.
-                        let keeps_order =
-                            matches!(by.kind, ExprKind::Tuple(ref fields) if fields.is_empty());
+                        let keeps_order = is_empty_tuple(&by);
                         if !keeps_order {
                             self.sort_undone = true;
                         }
@@ -140,6 +165,8 @@ impl PlFold for Flattener {
                         pipeline,
                     } => {
                         let tbl = self.fold_expr(*t.input)?;
+                        let tbl_id = tbl.id;
+                        let prev_sort = self.sort.clone();
                         let pipeline = pipeline.kind.into_func().unwrap();
 
                         let table_param = &pipeline.params[0];
@@ -155,6 +182,28 @@ impl PlFold for Flattener {
 
                         self.window = prev_window;
                         self.replace_map.remove(&param_id);
+
+                        // A sort in the body is local to the window, so the order from
+                        // before the window returns after it (#3619), unless a group or
+                        // an aggregate in the body reset that order.
+                        let (has_sort, resets_order) = self.inspect_window_body(&pipeline, tbl_id);
+                        self.sort = if resets_order { vec![] } else { prev_sort };
+
+                        if has_sort {
+                            // The body's sort is still in the pipeline, where a `take` in
+                            // the body needs it. Sort again to end its effect. An empty
+                            // sort means no order.
+                            expr.kind = ExprKind::TransformCall(TransformCall {
+                                input: Box::new(pipeline),
+                                kind: Box::new(TransformKind::Sort {
+                                    by: self.sort.clone(),
+                                }),
+                                partition: None,
+                                frame: WindowFrame::default(),
+                                sort: vec![],
+                            });
+                            return Ok(expr);
+                        }
 
                         return Ok(Expr {
                             ty: expr.ty,
@@ -357,6 +406,194 @@ mod tests {
           ROW_NUMBER() OVER () AS r
         FROM
           table_0
+        ");
+    }
+
+    #[test]
+    fn test_window_sort_is_local() {
+        // After the window, the outer order returns for later window functions,
+        // `take` and the final `ORDER BY` (#3619).
+        let query = r#"
+        from t
+        sort x
+        window rolling:3 (sort y | derive {s = average z})
+        derive {r = row_number this}
+        take 2
+        "#;
+        assert_snapshot!(crate::tests::compile(query).unwrap(), @"
+        SELECT
+          *,
+          AVG(z) OVER (
+            ORDER BY
+              y ROWS BETWEEN 2 PRECEDING AND CURRENT ROW
+          ) AS s,
+          ROW_NUMBER() OVER (
+            ORDER BY
+              x) AS r
+        FROM
+          t
+        ORDER BY
+          x
+        LIMIT
+          2
+        ");
+
+        // Without an outer order, none remains.
+        let query = r#"
+        from t
+        window rolling:3 (sort y | derive {s = average z})
+        take 2
+        "#;
+        assert_snapshot!(crate::tests::compile(query).unwrap(), @"
+        SELECT
+          *,
+          AVG(z) OVER (
+            ORDER BY
+              y ROWS BETWEEN 2 PRECEDING AND CURRENT ROW
+          ) AS s
+        FROM
+          t
+        LIMIT
+          2
+        ");
+
+        // The same applies within a partition.
+        let query = r#"
+        from t
+        group a (
+          sort x
+          window rolling:3 (sort y | derive {s = average z})
+          derive {r = row_number this}
+        )
+        "#;
+        assert_snapshot!(crate::tests::compile(query).unwrap(), @"
+        SELECT
+          *,
+          AVG(z) OVER (
+            PARTITION BY
+              a
+            ORDER BY
+              y ROWS BETWEEN 2 PRECEDING AND CURRENT ROW
+          ) AS s,
+          ROW_NUMBER() OVER (
+            PARTITION BY
+              a
+            ORDER BY
+              x
+          ) AS r
+        FROM
+          t
+        ");
+    }
+
+    #[test]
+    fn test_window_sort_applies_to_inner_take() {
+        // The `take` picks rows by the inner sort; the outer order then returns.
+        let query = r#"
+        from t
+        sort x
+        window (sort y | take 2)
+        "#;
+        assert_snapshot!(crate::tests::compile(query).unwrap(), @"
+        WITH
+        table_0 AS (
+          SELECT
+            *
+          FROM
+            t
+          ORDER BY
+            y
+          LIMIT
+            2
+        )
+        SELECT
+          *
+        FROM
+          table_0
+        ORDER BY
+          x
+        ");
+    }
+
+    #[test]
+    fn test_window_does_not_restore_reset_order() {
+        // The aggregate removes `x`, so the window can't return to that order.
+        let query = r#"
+        from t
+        sort x
+        window (
+          group a (aggregate {c = count this})
+          sort c
+          derive {q = row_number this}
+        )
+        derive {r = row_number this}
+        "#;
+        assert_snapshot!(crate::tests::compile(query).unwrap(), @"
+        WITH
+        table_0 AS (
+          SELECT
+            a,
+            COUNT(*) AS c
+          FROM
+            t
+          GROUP BY
+            a
+        )
+        SELECT
+          a,
+          c,
+          ROW_NUMBER() OVER (
+            ORDER BY
+              c) AS q,
+          ROW_NUMBER() OVER () AS r
+        FROM
+          table_0
+        ");
+
+        // A group resets the order, but an empty one keeps it.
+        let query = r#"
+        from t
+        sort x
+        window (
+          group a (derive {c = count this})
+          sort y
+          derive {q = row_number this}
+        )
+        derive {r = row_number this}
+        "#;
+        assert_snapshot!(crate::tests::compile(query).unwrap(), @"
+        SELECT
+          *,
+          COUNT(*) OVER (
+            PARTITION BY
+              a) AS c,
+          ROW_NUMBER() OVER (
+            ORDER BY
+              y) AS q,
+          ROW_NUMBER() OVER () AS r
+        FROM
+          t
+        ");
+
+        let query = r#"
+        from t
+        sort x
+        window (group {} (sort y | derive {q = row_number this}))
+        derive {r = row_number this}
+        "#;
+        assert_snapshot!(crate::tests::compile(query).unwrap(), @"
+        SELECT
+          *,
+          ROW_NUMBER() OVER (
+            ORDER BY
+              y) AS q,
+          ROW_NUMBER() OVER (
+            ORDER BY
+              x) AS r
+        FROM
+          t
+        ORDER BY
+          x
         ");
     }
 }

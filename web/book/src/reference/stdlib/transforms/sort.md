@@ -58,6 +58,9 @@ The explicit semantics are:
 - `sort` introduces a new order,
 - `group` resets the order, except `group {}`, which has no partition and keeps
   it,
+- `window` restores the order from before it, so a `sort` inside a `window`
+  orders only the rest of that `window`; if a `group` or `aggregate` inside it
+  reset the order, there is none after it,
 - `join` retains the order of the left relation,
 - database tables don't have a known order.
 

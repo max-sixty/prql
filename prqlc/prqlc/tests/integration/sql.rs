@@ -2386,8 +2386,6 @@ fn test_window_functions_12() {
           b) AS c
     FROM
       table_0
-    ORDER BY
-      b
     ");
 
     assert_snapshot!((compile(r###"
@@ -2468,8 +2466,6 @@ fn test_window_single_item_range() {
       ) AS last_user
     FROM
       login_event
-    ORDER BY
-      time_upload
     ");
 }
 
