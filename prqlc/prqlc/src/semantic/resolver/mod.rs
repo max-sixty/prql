@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use crate::ir::decl::RootModule;
 use crate::utils::IdGenerator;
 
@@ -6,6 +8,7 @@ mod flatten;
 mod functions;
 mod inference;
 mod names;
+mod node_ids;
 mod static_eval;
 mod stmt;
 mod transforms;
@@ -41,6 +44,12 @@ pub struct Resolver<'a> {
     /// first error aborts the whole resolve and drops the resolver.
     in_flight_tuple_aliases: Vec<Vec<String>>,
 
+    /// Ids of the nodes in the inputs of the `group`s, `window`s and `loop`s whose
+    /// pipelines are being resolved. A pipeline refers to its input by a placeholder,
+    /// so these can't be found in the pipeline itself. A node that has to get a new id
+    /// maps to it, and gets it once the pipeline is resolved.
+    pipeline_input_ids: HashMap<usize, Option<usize>>,
+
     pub id: IdGenerator<usize>,
 }
 
@@ -53,6 +62,7 @@ impl Resolver<'_> {
             in_func_call_name: false,
             in_pipeline_step: false,
             in_flight_tuple_aliases: Vec::new(),
+            pipeline_input_ids: HashMap::new(),
             id: IdGenerator::new(),
         }
     }

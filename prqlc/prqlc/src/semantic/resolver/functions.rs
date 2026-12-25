@@ -8,6 +8,7 @@ use crate::ir::decl::{Decl, DeclKind, Module};
 use crate::ir::pl::*;
 use crate::pr::{Ty, TyFunc, TyKind};
 use crate::semantic::lowering::{applies_function_to_relation, NESTED_PIPELINE_HINT};
+use crate::semantic::resolver::node_ids::{NewIds, ThatReplacer};
 use crate::semantic::resolver::types;
 use crate::semantic::{write_pl, NS_PARAM, NS_THAT, NS_THIS};
 use crate::Result;
@@ -241,6 +242,9 @@ impl Resolver<'_> {
 
         let has_relations = !relations.is_empty();
 
+        // new ids of the nodes of the relation in `that`, if it needed any
+        let mut new_ids = NewIds::new();
+
         // resolve relational args
         if has_relations {
             self.root_mod.module.shadow(NS_THIS);
@@ -263,6 +267,15 @@ impl Resolver<'_> {
                 log::debug!("resolved arg to {}", arg.kind.as_ref());
 
                 resolved_relations.push((index, arg, is_last));
+            }
+
+            // `join` and `append` combine two relations, which must not share nodes
+            if let (ExprKind::Internal(name), None, [(_, with, _), (_, input, _)]) = (
+                &closure.body.kind,
+                partial_application_position,
+                resolved_relations.as_mut_slice(),
+            ) {
+                new_ids = self.separate_shared_nodes(with, input, name == "join")?;
             }
 
             // Then, add relation frames into scope
@@ -347,6 +360,9 @@ impl Resolver<'_> {
                         partial_application_position = Some(index);
                         a
                     });
+                if !new_ids.is_empty() {
+                    arg = ThatReplacer(&new_ids).fold_expr(arg)?;
+                }
             }
 
             closure.args[index] = arg;

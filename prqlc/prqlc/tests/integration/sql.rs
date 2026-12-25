@@ -5959,6 +5959,741 @@ fn test_loop_2() {
 }
 
 #[test]
+fn test_loop_joins_relation_param() {
+    // The function uses `rel` twice, so `this.t` and `that.t` are columns of two
+    // instances of the same argument (#4717)
+    assert_snapshot!(compile(r#"
+    let calc_ewma = func span rel -> (
+      from rel
+      filter t == 1
+      select {t, x, ewma = x}
+      loop (
+        join rel (that.t == this.t + 1)
+        select {t, x, ewma = x / span + ewma}
+      )
+    )
+
+    from data
+    select {t = ts, x = value}
+    calc_ewma 3
+    select {ts = t, value = x, ewma}
+    "#).unwrap(), @"
+    WITH
+    RECURSIVE table_2 AS (
+      SELECT
+        ts AS _expr_0,
+        value AS _expr_1
+      FROM
+        data
+    ),
+    table_1 AS (
+      SELECT
+        _expr_0,
+        _expr_1,
+        _expr_1 AS ewma
+      FROM
+        table_2
+      WHERE
+        _expr_0 = 1
+      UNION ALL
+      SELECT
+        table_4.t AS _expr_2,
+        table_4.x AS _expr_3,
+        table_4.x / 3 + table_1.ewma
+      FROM
+        table_1
+        INNER JOIN (
+          SELECT
+            ts AS t,
+            value AS x
+          FROM
+            data
+        ) AS table_4 ON table_4.t = table_1._expr_0 + 1
+    )
+    SELECT
+      _expr_0 AS ts,
+      _expr_1 AS value,
+      ewma
+    FROM
+      table_1 AS table_3
+    ");
+}
+
+#[test]
+fn test_loop_joins_relation_param_with_unknown_columns() {
+    // #4717
+    assert_snapshot!(compile(r#"
+    let descendants = func root rel -> (
+      from parent=rel
+      filter parent_id == root
+      select {parent.id, level = 0}
+      loop (
+        join child=rel (child.parent_id == parent.id)
+        select {child.id, level = level + 1}
+      )
+    )
+
+    from accounts
+    descendants 0
+    "#).unwrap(), @"
+    WITH
+    RECURSIVE table_0 AS (
+      SELECT
+        id,
+        0 AS level
+      FROM
+        accounts AS parent
+      WHERE
+        parent_id = 0
+      UNION ALL
+      SELECT
+        child.id AS _expr_0,
+        table_0.level + 1
+      FROM
+        table_0
+        INNER JOIN accounts AS child ON child.parent_id = table_0.id
+    )
+    SELECT
+      id,
+      level
+    FROM
+      table_0 AS table_1
+    ");
+}
+
+#[test]
+fn test_relation_param_used_twice() {
+    assert_snapshot!(compile(r#"
+    let with_next = func rel -> (
+      from l=rel
+      join r=rel (r.t == l.t + 1)
+      select {l.t, l.x, next_x = r.x}
+    )
+
+    from data
+    select {t = ts, x = value}
+    with_next
+    "#).unwrap(), @"
+    WITH
+    table_1 AS (
+      SELECT
+        ts AS t,
+        value AS x
+      FROM
+        data
+    ),
+    table_0 AS (
+      SELECT
+        ts AS t,
+        value AS x
+      FROM
+        data
+    )
+    SELECT
+      table_1.t,
+      table_1.x,
+      table_0.x AS next_x
+    FROM
+      table_1
+      INNER JOIN table_0 ON table_0.t = table_1.t + 1
+    ");
+
+    // a column passed next to the relation refers to the main input
+    assert_snapshot!(compile(r#"
+    let duplicate_large = func col rel<relation> -> (
+      from rel
+      filter col > 1
+      append rel
+    )
+
+    from data
+    select {t = ts, x = value}
+    duplicate_large x
+    "#).unwrap(), @"
+    WITH
+    table_1 AS (
+      SELECT
+        ts AS t,
+        value AS x
+      FROM
+        data
+    )
+    SELECT
+      t,
+      x
+    FROM
+      table_1
+    WHERE
+      x > 1
+    UNION ALL
+    SELECT
+      ts AS t,
+      value AS x
+    FROM
+      data
+    ");
+}
+
+#[test]
+fn test_relation_param_grouped_by_passed_column() {
+    // `col` is resolved once, but both uses of `rel` need it
+    assert_snapshot!(compile(r#"
+    let with_count = func col rel<relation> -> (
+      from rel
+      join counts=(rel | group {col} (aggregate {n = count this})) (this.t == counts.t)
+      select {this.x, counts.n}
+    )
+
+    from data
+    select {t = ts, x = value}
+    with_count t
+    "#).unwrap(), @"
+    WITH
+    table_1 AS (
+      SELECT
+        value AS x,
+        ts AS _expr_0
+      FROM
+        data
+    ),
+    table_0 AS (
+      SELECT
+        ts AS t,
+        COUNT(*) AS n
+      FROM
+        data
+      GROUP BY
+        ts
+    )
+    SELECT
+      table_1.x,
+      table_0.n
+    FROM
+      table_1
+      INNER JOIN table_0 ON table_1._expr_0 = table_0.t
+    ");
+}
+
+#[test]
+fn test_relation_param_joined_after_dropping_passed_column() {
+    // Only the joined `rel` still has the column that `col` refers to
+    assert_snapshot!(compile(r#"
+    let share = func col rel<relation> -> (
+      from rel
+      aggregate {total = sum col}
+      join rel true
+      select {t, share = col / total}
+    )
+
+    from data
+    select {t = ts, x = value}
+    share x
+    "#).unwrap(), @"
+    WITH
+    table_1 AS (
+      SELECT
+        COALESCE(SUM(value), 0) AS _expr_0
+      FROM
+        data
+    ),
+    table_0 AS (
+      SELECT
+        ts AS t,
+        value AS x
+      FROM
+        data
+    )
+    SELECT
+      table_0.t,
+      table_0.x / table_1._expr_0 AS share
+    FROM
+      table_1
+      INNER JOIN table_0 ON true
+    ");
+
+    assert_snapshot!(compile(r#"
+    let previous = func col rel<relation> -> (
+      from rel
+      select {k = t}
+      join rel (this.k == that.t + 1)
+      select {k, previous = col}
+    )
+
+    from data
+    select {t = ts, x = value}
+    previous x
+    "#).unwrap(), @"
+    WITH
+    table_1 AS (
+      SELECT
+        ts AS k
+      FROM
+        data
+    ),
+    table_0 AS (
+      SELECT
+        ts AS t,
+        value AS x
+      FROM
+        data
+    )
+    SELECT
+      table_1.k,
+      table_0.x AS previous
+    FROM
+      table_1
+      INNER JOIN table_0 ON table_1.k = table_0.t + 1
+    ");
+}
+
+#[test]
+fn test_relation_param_joined_in_pipeline_after_dropping_passed_column() {
+    // `col` is the one of `child`, because the input of the pipeline dropped it
+    assert_snapshot!(compile(r#"
+    let descend = func col rel<relation> -> (
+      from rel
+      filter parent == 0
+      select {id, level = 0}
+      loop (
+        join child=rel (child.parent == this.id)
+        filter col > 1
+        select {child.id, level = level + 1}
+      )
+    )
+
+    from data
+    select {id, parent, x}
+    descend x
+    "#).unwrap(), @"
+    WITH
+    RECURSIVE table_1 AS (
+      SELECT
+        id,
+        0 AS level
+      FROM
+        data
+      WHERE
+        parent = 0
+      UNION ALL
+      SELECT
+        table_3.id AS _expr_0,
+        table_1.level + 1
+      FROM
+        table_1
+        INNER JOIN (
+          SELECT
+            id,
+            parent,
+            x
+          FROM
+            data
+        ) AS table_3 ON table_3.parent = table_1.id
+      WHERE
+        table_3.x > 1
+    )
+    SELECT
+      id,
+      level
+    FROM
+      table_1 AS table_2
+    ");
+
+    assert_snapshot!(compile(r#"
+    let sum_children = func col rel<relation> -> (
+      from rel
+      select {id, g}
+      group g (
+        join child=rel (child.parent == this.id)
+        aggregate {total = sum col}
+      )
+    )
+
+    from data
+    sum_children x
+    "#).unwrap(), @"
+    SELECT
+      data.g,
+      COALESCE(SUM(child.x), 0) AS total
+    FROM
+      data
+      INNER JOIN data AS child ON child.parent = data.id
+    GROUP BY
+      data.g
+    ");
+}
+
+#[test]
+fn test_relation_param_joined_with_selected_columns() {
+    // `select` passes on the column that `col` refers to
+    assert_snapshot!(compile(r#"
+    let next = func col rel<relation> -> (
+      from rel
+      select {k = t}
+      join n=(from rel | select {t, x}) (n.t == this.k + 1)
+      select {k, next = col}
+    )
+
+    from data
+    next x
+    "#).unwrap(), @"
+    WITH
+    table_1 AS (
+      SELECT
+        t AS k
+      FROM
+        data
+    ),
+    table_0 AS (
+      SELECT
+        t,
+        x
+      FROM
+        data
+    )
+    SELECT
+      table_1.k,
+      table_0.x AS next
+    FROM
+      table_1
+      INNER JOIN table_0 ON table_0.t = table_1.k + 1
+    ");
+
+    // Here the input still has it too, so `col` is the one of the input
+    assert_snapshot!(compile(r#"
+    let with_next = func col rel<relation> -> (
+      from rel
+      select {t, x}
+      join side:left n=(from rel | select {k = t, x}) (n.k == this.t + 1)
+      select {t, current = col, next = n.x}
+    )
+
+    from data
+    select {t, x, g}
+    with_next x
+    "#).unwrap(), @r#"
+    WITH
+    table_0 AS (
+      SELECT
+        t AS k,
+        x
+      FROM
+        data
+    )
+    SELECT
+      data.t,
+      data.x AS "current",
+      table_0.x AS next
+    FROM
+      data
+      LEFT OUTER JOIN table_0 ON table_0.k = data.t + 1
+    "#);
+}
+
+#[test]
+fn test_relation_param_joined_in_nested_loops() {
+    assert_snapshot!(compile(r#"
+    let reachable = func rel<relation> -> (
+      from rel
+      select {t}
+      loop (
+        join b=(from rel | select {t} | loop (
+          join c=rel (c.t == this.t + 1)
+          select {c.t}
+        )) (b.t == this.t + 1)
+        select {b.t}
+      )
+    )
+
+    from data
+    reachable
+    "#).unwrap(), @"
+    WITH
+    RECURSIVE table_2 AS (
+      SELECT
+        t
+      FROM
+        data
+      UNION ALL
+      SELECT
+        c.t AS _expr_0
+      FROM
+        table_2
+        INNER JOIN data AS c ON c.t = table_2.t + 1
+    ),
+    table_1 AS (
+      SELECT
+        t
+      FROM
+        data
+      UNION ALL
+      SELECT
+        table_5.t AS _expr_1
+      FROM
+        table_1
+        INNER JOIN (
+          SELECT
+            t
+          FROM
+            table_2 AS table_3
+        ) AS table_5 ON table_5.t = table_1.t + 1
+    )
+    SELECT
+      t
+    FROM
+      table_1 AS table_4
+    ");
+}
+
+#[test]
+fn test_relation_param_joined_after_group() {
+    // `group` rearranges the columns, but `col` is still the one of the input
+    assert_snapshot!(compile(r#"
+    let with_previous = func col rel<relation> -> (
+      from rel
+      group g (sort t | derive {n = row_number this})
+      join side:left p=rel (this.t == p.t + 1)
+      select {n, current = col, previous = p.x}
+    )
+
+    from data
+    with_previous x
+    "#).unwrap(), @r#"
+    WITH
+    table_0 AS (
+      SELECT
+        ROW_NUMBER() OVER (
+          PARTITION BY
+            g
+          ORDER BY
+            t
+        ) AS n,
+        x,
+        t
+      FROM
+        data
+    )
+    SELECT
+      table_0.n,
+      table_0.x AS "current",
+      p.x AS previous
+    FROM
+      table_0
+      LEFT OUTER JOIN data AS p ON table_0.t = p.t + 1
+    "#);
+
+    // The same for a condition that's passed on
+    assert_snapshot!(compile(r#"
+    let join_on = func other<relation> condition rel<relation> -> (
+      from rel
+      join other condition
+    )
+    let best = func rel<relation> -> (
+      from rel
+      group g (sort {-x} | take 1)
+      join_on b=rel (this.t == b.t)
+      select {b.t, b.x}
+    )
+
+    from data
+    best
+    "#).unwrap(), @"
+    WITH
+    table_1 AS (
+      SELECT
+        t,
+        ROW_NUMBER() OVER (
+          PARTITION BY
+            g
+          ORDER BY
+            x DESC
+        ) AS _expr_0
+      FROM
+        data
+    ),
+    table_0 AS (
+      SELECT
+        t
+      FROM
+        table_1
+      WHERE
+        _expr_0 <= 1
+    )
+    SELECT
+      b.t,
+      b.x
+    FROM
+      table_0
+      INNER JOIN data AS b ON table_0.t = b.t
+    ");
+}
+
+#[test]
+fn test_relation_param_appended_with_other_columns() {
+    // Only the columns of the first relation can be seen after `append`
+    assert_snapshot!(compile(r#"
+    let stack = func col rel<relation> -> (
+      from rel
+      select {t, g}
+      append (from rel | select {t, x})
+      filter col > 2
+    )
+
+    from data
+    select {t, x, g}
+    stack t
+    "#).unwrap(), @"
+    WITH
+    table_1 AS (
+      SELECT
+        t,
+        g
+      FROM
+        data
+      UNION ALL
+      SELECT
+        t,
+        x
+      FROM
+        data
+    )
+    SELECT
+      t,
+      g
+    FROM
+      table_1
+    WHERE
+      t > 2
+    ");
+}
+
+#[test]
+fn test_relation_param_joined_in_group() {
+    assert_snapshot!(compile(r#"
+    let next_sum = func rel -> (
+      from l=rel
+      group g (
+        join r=rel (r.t == l.t + 1)
+        aggregate {s = sum r.x}
+      )
+    )
+
+    from data
+    select {t = ts, x = value, g}
+    next_sum
+    "#).unwrap(), @"
+    WITH
+    table_1 AS (
+      SELECT
+        g,
+        ts AS _expr_0
+      FROM
+        data
+    ),
+    table_0 AS (
+      SELECT
+        ts AS t,
+        value AS x,
+        g
+      FROM
+        data
+    )
+    SELECT
+      table_1.g,
+      COALESCE(SUM(table_0.x), 0) AS s
+    FROM
+      table_1
+      INNER JOIN table_0 ON table_0.t = table_1._expr_0 + 1
+    GROUP BY
+      table_1.g
+    ");
+}
+
+#[test]
+fn test_relation_param_with_passed_condition() {
+    // `cond` is resolved once, but refers to a different instance of `other` in
+    // each of the joins
+    assert_snapshot!(compile(r#"
+    let join_twice = func other<relation> cond rel<relation> -> (
+      rel
+      join other cond
+      join other cond
+      select {value}
+    )
+
+    from data
+    select {ts, value}
+    join_twice (from accounts | select {id, name}) (this.ts == that.id)
+    "#).unwrap(), @"
+    WITH
+    table_0 AS (
+      SELECT
+        id,
+        name
+      FROM
+        accounts
+    ),
+    table_1 AS (
+      SELECT
+        id,
+        name
+      FROM
+        accounts
+    )
+    SELECT
+      data.value
+    FROM
+      data
+      INNER JOIN table_0 ON data.ts = table_0.id
+      INNER JOIN table_1 ON data.ts = table_1.id
+    ");
+
+    // `col` refers to the relation it's used on, which is `bottom` here
+    assert_snapshot!(compile(r#"
+    let append_first = func bottom<relation> col top<relation> -> (
+      from top
+      append (bottom | sort {col} | take 2)
+    )
+    let repeat_first = func col rel<relation> -> (from rel | append_first rel col)
+
+    from data
+    select {ts, value}
+    repeat_first value
+    filter value > 1
+    "#).unwrap(), @"
+    WITH
+    table_1 AS (
+      SELECT
+        ts,
+        value
+      FROM
+        data
+      UNION ALL
+      SELECT
+        *
+      FROM
+        (
+          SELECT
+            ts,
+            value
+          FROM
+            data
+          ORDER BY
+            value
+          LIMIT
+            2
+        ) AS table_3
+    )
+    SELECT
+      ts,
+      value
+    FROM
+      table_1
+    WHERE
+      value > 1
+    ");
+}
+
+#[test]
 fn test_loop_nested() {
     // A recursive CTE can't be nested inside another one's step, so the step
     // would reference an outer CTE that hasn't been defined yet.

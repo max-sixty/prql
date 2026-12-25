@@ -4,6 +4,7 @@ use std::iter::zip;
 use itertools::Itertools;
 use serde::Deserialize;
 
+use super::node_ids::{nodes, NewIds, RelationIdReplacer};
 use super::types::{ty_tuple_kind, type_intersection};
 use super::Resolver;
 use crate::ir::decl::{Decl, DeclKind, Module};
@@ -130,11 +131,11 @@ impl Resolver<'_> {
             "group" => {
                 let [by, pipeline, tbl] = unpack::<3>(func.args);
 
-                let by = Box::new(self.coerce_into_tuple(by)?);
+                let mut by = Box::new(self.coerce_into_tuple(by)?);
 
                 // construct the relation that is passed into the pipeline
                 // (when generics are a thing, this can be removed)
-                let partition = {
+                let mut partition = {
                     let partition = Expr::new(ExprKind::All {
                         within: Box::new(Expr::new(Ident::from_name(NS_THIS))),
                         except: by.clone(),
@@ -149,7 +150,8 @@ impl Resolver<'_> {
                     // fold, so lineage and types are inferred
                     self.fold_expr(partition)?
                 };
-                let pipeline = self.fold_by_simulating_eval(pipeline, &partition)?;
+                let pipeline =
+                    self.fold_by_simulating_eval(pipeline, &mut partition, Some(&mut by))?;
 
                 // unpack tbl back out
                 let tbl = *partition.kind.into_transform_call().unwrap().input;
@@ -158,7 +160,7 @@ impl Resolver<'_> {
                 (TransformKind::Group { by, pipeline }, tbl)
             }
             "window" => {
-                let [rows, range, expanding, rolling, pipeline, tbl] = unpack::<6>(func.args);
+                let [rows, range, expanding, rolling, pipeline, mut tbl] = unpack::<6>(func.args);
 
                 let expanding = {
                     let as_bool = expanding.kind.as_literal().and_then(|l| l.as_boolean());
@@ -226,7 +228,7 @@ impl Resolver<'_> {
                     end: end.map(Literal::Integer).map(Expr::new).map(Box::new),
                 };
 
-                let pipeline = self.fold_by_simulating_eval(pipeline, &tbl)?;
+                let pipeline = self.fold_by_simulating_eval(pipeline, &mut tbl, None)?;
 
                 let transform_kind = TransformKind::Window {
                     kind,
@@ -297,9 +299,9 @@ impl Resolver<'_> {
                 }
             }
             "loop" => {
-                let [pipeline, tbl] = unpack::<2>(func.args);
+                let [pipeline, mut tbl] = unpack::<2>(func.args);
 
-                let pipeline = self.fold_by_simulating_eval(pipeline, &tbl)?;
+                let pipeline = self.fold_by_simulating_eval(pipeline, &mut tbl, None)?;
 
                 (TransformKind::Loop(Box::new(pipeline)), tbl)
             }
@@ -781,7 +783,13 @@ fn into_literal_range(range: (Expr, Expr)) -> Result<(Option<i64>, Option<i64>)>
 impl Resolver<'_> {
     /// Simulate evaluation of the inner pipeline of group or window
     // Creates a dummy node that acts as value that pipeline can be resolved upon.
-    fn fold_by_simulating_eval(&mut self, pipeline: Expr, val: &Expr) -> Result<Expr> {
+    // `by` refers to nodes of `val`, so it follows when these get new ids.
+    fn fold_by_simulating_eval(
+        &mut self,
+        pipeline: Expr,
+        val: &mut Expr,
+        by: Option<&mut Expr>,
+    ) -> Result<Expr> {
         log::debug!("fold by simulating evaluation");
         let span = pipeline.span;
 
@@ -807,7 +815,28 @@ impl Resolver<'_> {
         let env = Module::singleton(param_name, Decl::from(DeclKind::Column(param_id)));
         self.root_mod.module.stack_push(NS_PARAM, env);
 
+        let val_nodes = nodes(val)?;
+        let outer_ids = self.pipeline_input_ids.clone();
+        (self.pipeline_input_ids).extend(val_nodes.keys().map(|id| (*id, None)));
+
         let mut pipeline = self.fold_expr(pipeline)?;
+
+        // give new ids to nodes that need them, now that the pipeline is known
+        let new_ids: NewIds = std::mem::replace(&mut self.pipeline_input_ids, outer_ids)
+            .into_iter()
+            .filter_map(|(old, new)| Some((old, new?)))
+            .collect();
+        if !new_ids.is_empty() {
+            for expr in std::iter::once(val).chain(by) {
+                *expr = RelationIdReplacer(&new_ids).fold_expr(expr.clone())?;
+            }
+        }
+        for (old, new) in &mut self.pipeline_input_ids {
+            // `val` refers to this node of an enclosing pipeline's input
+            if !val_nodes.contains_key(old) {
+                *new = new_ids.get(old).copied();
+            }
+        }
 
         // attach the span to the TransformCall, as this is what will
         // be preserved after resolving is complete
