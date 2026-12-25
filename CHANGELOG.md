@@ -451,6 +451,10 @@
   `from status | sort {this.status}`, resolves in `sort`, `filter`, operators,
   aggregates, join conditions, `case` and f-strings. It previously failed with
   `table instance cannot be referenced directly`. (@max-sixty, #6726)
+- A derived column that takes the name of one of the table's own, as in
+  `derive {total = total * 0}`, is the one a later step reads. It previously
+  read the original column in DuckDB and SQLite, and was ambiguous in Postgres.
+  (@max-sixty, #6727)
 
 **Documentation**:
 
