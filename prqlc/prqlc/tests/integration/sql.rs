@@ -7070,24 +7070,304 @@ fn test_select_repeated_and_derived() {
 }
 
 #[test]
-fn test_group_exclude() {
-    assert_snapshot!(compile(
-        r###"
+fn test_group_key_in_pipeline() {
+    // https://github.com/PRQL/prql/issues/4263
+    assert_snapshot!(compile(r#"
+    from foo
+    derive b = a + 1
+    filter true
+    derive c = b + 1
+    filter true
+    group {c} (aggregate {n = average c})
+    "#).unwrap(), @"
+    SELECT
+      a + 1 + 1 AS c,
+      AVG(a + 1 + 1) AS n
+    FROM
+      foo
+    WHERE
+      true
+      AND true
+    GROUP BY
+      a + 1 + 1
+    ");
+
+    // when the columns are known
+    assert_snapshot!(compile(r#"
     from x
     select {a, b}
     group {a} (derive c = a + 1)
-        "###,
+    "#).unwrap(), @"
+    SELECT
+      a,
+      b,
+      a + 1 AS c
+    FROM
+      x
+    ");
+
+    // after an aggregate, and across a split into CTEs
+    assert_snapshot!(compile(r#"
+    from x
+    select {x.a, x.b}
+    group {x.a} (
+      aggregate {n = sum b}
+      derive {m = x.a + n}
+      filter a > 1
     )
-    .unwrap_err(), @"
+    "#).unwrap(), @"
+    WITH
+    table_1 AS (
+      SELECT
+        a,
+        COALESCE(SUM(b), 0) AS n
+      FROM
+        x
+      GROUP BY
+        a
+    ),
+    table_0 AS (
+      SELECT
+        a,
+        n,
+        a + n AS m
+      FROM
+        table_1
+    )
+    SELECT
+      a,
+      n,
+      m
+    FROM
+      table_0
+    WHERE
+      a > 1
+    ");
+}
+
+#[test]
+fn test_group_key_name_precedence() {
+    // A column derived before the group hides the input's column.
+    assert_snapshot!(compile(r#"
+    from foo
+    derive c = a + 1
+    group {c} (aggregate {col = max foo.c, k = max c})
+    "#).unwrap(), @"
+    SELECT
+      a + 1 AS c,
+      MAX(c) AS col,
+      MAX(a + 1) AS k
+    FROM
+      foo
+    GROUP BY
+      a + 1
+    ");
+
+    // A key hides a column that the query hasn't mentioned...
+    assert_snapshot!(compile(r#"
+    from foo
+    group {c = a + 1} (aggregate {col = max foo.c, k = max c})
+    "#).unwrap(), @"
+    SELECT
+      a + 1 AS c,
+      MAX(c) AS col,
+      MAX(a + 1) AS k
+    FROM
+      foo
+    GROUP BY
+      a + 1
+    ");
+    // ... and is otherwise ambiguous with it, rather than changing its meaning.
+    assert_snapshot!(compile(r#"
+    from orders
+    group {price = price / 10} (aggregate {average price})
+    "#).unwrap_err(), @"
     Error:
-       ╭─[ :4:27 ]
+       ╭─[ :3:52 ]
        │
-     4 │     group {a} (derive c = a + 1)
-       │                           ┬
-       │                           ╰── Unknown name `a`
+     3 │     group {price = price / 10} (aggregate {average price})
+       │                                                    ──┬──
+       │                                                      ╰──── Ambiguous name
        │
-       │ Help: available columns: x.b
+       │ Help: could be any of: orders.price, price
     ───╯
+    ");
+    assert_snapshot!(compile(r#"
+    from foo
+    select {a, c}
+    group {c = a + 1} (aggregate {max c})
+    "#).unwrap_err(), @"
+    Error:
+       ╭─[ :4:39 ]
+       │
+     4 │     group {c = a + 1} (aggregate {max c})
+       │                                       ┬
+       │                                       ╰── Ambiguous name
+       │
+       │ Help: could be any of: c, foo.c
+       │
+       │ Note: available columns: foo.a, foo.c
+    ───╯
+    ");
+    assert_snapshot!(compile(r#"
+    from orders
+    group {price = price / 10} (aggregate {average orders.price})
+    "#).unwrap(), @"
+    SELECT
+      price / 10 AS price,
+      AVG(price)
+    FROM
+      orders
+    GROUP BY
+      price / 10
+    ");
+    // The two aren't ambiguous when they're the same.
+    assert_snapshot!(compile(r#"
+    from foo
+    select {a, c}
+    group {c = foo.c} (aggregate {max c})
+    "#).unwrap(), @"
+    SELECT
+      c,
+      MAX(c)
+    FROM
+      foo
+    GROUP BY
+      c
+    ");
+
+    // A column defined or selected by the pipeline takes the name over.
+    assert_snapshot!(compile(r#"
+    from foo
+    group {k = a + 1} (
+      derive {k = b, x = k}
+      derive {y = k}
+      select {x, y}
+    )
+    "#).unwrap(), @"
+    SELECT
+      a + 1 AS k,
+      b AS x,
+      b AS y
+    FROM
+      foo
+    ");
+    assert_snapshot!(compile(r#"
+    from foo
+    derive c = b
+    group {c} (
+      select {foo.c}
+      aggregate {max c}
+    )
+    "#).unwrap(), @"
+    SELECT
+      b AS c,
+      MAX(c)
+    FROM
+      foo
+    GROUP BY
+      b
+    ");
+
+    // A key doesn't hide a function.
+    assert_snapshot!(compile(r#"
+    from foo
+    group {min = a} (aggregate {x = max this.min, y = min b})
+    "#).unwrap(), @"
+    SELECT
+      a AS min,
+      MAX(a) AS x,
+      MIN(b) AS y
+    FROM
+      foo
+    GROUP BY
+      a
+    ");
+}
+
+#[test]
+fn test_group_key_from_joined_inputs() {
+    // Each key can be referred to by its full name.
+    assert_snapshot!(compile(r#"
+    from foo
+    select {id, a}
+    join (from bar | select {id, b}) (==id)
+    group {foo.id, bar.id} (aggregate {x = max foo.id, y = max bar.id})
+    "#).unwrap(), @"
+    WITH
+    table_0 AS (
+      SELECT
+        id,
+        b
+      FROM
+        bar
+    )
+    SELECT
+      foo.id AS _expr_0,
+      table_0.id,
+      MAX(foo.id) AS x,
+      MAX(table_0.id) AS y
+    FROM
+      foo
+      INNER JOIN table_0 ON foo.id = table_0.id
+    GROUP BY
+      foo.id,
+      table_0.id
+    ");
+
+    // A key named like another input's column is ambiguous with it.
+    assert_snapshot!(compile(r#"
+    from emp
+    select {id, dept_id}
+    join dept (emp.dept_id == dept.id)
+    group {id = dept.id} (aggregate {count_distinct id})
+    "#).unwrap_err(), @"
+    Error:
+       ╭─[ :5:53 ]
+       │
+     5 │     group {id = dept.id} (aggregate {count_distinct id})
+       │                                                     ─┬
+       │                                                      ╰── Ambiguous name
+       │
+       │ Help: could be any of: emp.id, id
+       │
+       │ Note: available columns: emp.id, emp.dept_id
+    ───╯
+    ");
+
+    // The bare name doesn't choose between the inputs.
+    assert_snapshot!(compile(r#"
+    from foo
+    join bar (==id)
+    group {foo.c} (aggregate {max c})
+    "#).unwrap_err(), @"
+    Error:
+       ╭─[ :4:35 ]
+       │
+     4 │     group {foo.c} (aggregate {max c})
+       │                                   ┬
+       │                                   ╰── Ambiguous name
+       │
+       │ Help: could be any of: bar.c, foo.c
+       │
+       │ Note: available columns: foo.c
+    ───╯
+    ");
+}
+
+#[test]
+fn test_group_key_not_in_wildcard() {
+    assert_snapshot!(compile(r#"
+    from foo
+    select {a, b}
+    group {a} (select {this.*, c = a})
+    "#).unwrap(), @"
+    SELECT
+      a,
+      b,
+      a AS c
+    FROM
+      foo
     ");
 }
 

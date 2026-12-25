@@ -7,7 +7,9 @@ use crate::ir::decl::{Decl, DeclKind, Module};
 use crate::ir::pl::{Expr, ExprKind};
 use crate::pr::Ident;
 use crate::pr::TyKind;
-use crate::semantic::{NS_INFER, NS_INFER_MODULE, NS_SELF, NS_SHADOWING_COL, NS_THAT, NS_THIS};
+use crate::semantic::{
+    NS_GROUP_KEYS, NS_INFER, NS_INFER_MODULE, NS_SELF, NS_SHADOWING_COL, NS_THAT, NS_THIS,
+};
 use crate::Error;
 use crate::Result;
 use crate::WithErrorInfo;
@@ -97,7 +99,7 @@ impl Resolver<'_> {
                         cols.push(parent);
                     }
                 } else {
-                    cols.push(ident);
+                    cols.push(strip_group_keys(ident));
                 }
             }
         }
@@ -131,7 +133,17 @@ impl Resolver<'_> {
         }
 
         // base case: direct lookup
-        let decls = self.root_mod.module.lookup(ident);
+        let mut ident = ident.clone();
+        let mut decls = self.root_mod.module.lookup(&ident);
+        if let (true, Some(default_namespace)) = (decls.is_empty(), default_namespace) {
+            ident = ident.prepend(vec![default_namespace.clone()]);
+            decls = self.root_mod.module.lookup(&ident);
+        }
+
+        if let Some(key) = self.lookup_group_key(&ident, &decls)? {
+            return Ok(key);
+        }
+
         match decls.len() {
             // no match: try match *
             0 => {}
@@ -142,24 +154,6 @@ impl Resolver<'_> {
             // ambiguous
             _ => return Err(ambiguous_error(decls, None)),
         }
-
-        let ident = if let Some(default_namespace) = default_namespace {
-            let ident = ident.clone().prepend(vec![default_namespace.clone()]);
-
-            let decls = self.root_mod.module.lookup(&ident);
-            match decls.len() {
-                // no match: try match *
-                0 => ident,
-
-                // single match, great!
-                1 => return Ok(decls.into_iter().next().unwrap()),
-
-                // ambiguous
-                _ => return Err(ambiguous_error(decls, None)),
-            }
-        } else {
-            ident.clone()
-        };
 
         // fallback case: try to match with NS_INFER and infer the declaration
         // from the original ident.
@@ -173,6 +167,41 @@ impl Resolver<'_> {
                 format!("Unknown name `{}`", ident).to_string(),
             )),
             Err(Some(msg)) => Err(msg),
+        }
+    }
+
+    /// Finds the group key that an ident refers to, given the other declarations
+    /// that match it. A function or a relation of that name takes precedence. A
+    /// column doesn't: keys that give way to a column of the partition aren't
+    /// declared, so the match can only be a column inferred since then.
+    fn lookup_group_key(
+        &self,
+        ident: &Ident,
+        decls: &HashSet<Ident>,
+    ) -> Result<Option<Ident>, Error> {
+        let only_columns = (decls.iter()).all(|d| d.starts_with_part(NS_THIS) && d.name != NS_SELF);
+        if !only_columns {
+            return Ok(None);
+        }
+
+        let ident = if ident.starts_with_part(NS_THIS) {
+            match ident.clone().pop_front().1 {
+                Some(ident) => ident,
+                None => return Ok(None),
+            }
+        } else {
+            ident.clone()
+        };
+        let keys = Ident::from_path(vec![NS_THIS, NS_GROUP_KEYS]);
+        let key = keys.clone() + ident;
+        match self.root_mod.module.get(&key).map(|decl| &decl.kind) {
+            Some(DeclKind::Column(_)) => Ok(Some(key)),
+            Some(DeclKind::Import(target)) if target.starts_with(&keys) => Ok(Some(key)),
+            Some(DeclKind::Import(column)) => {
+                let idents = HashSet::from([strip_group_keys(key), column.clone()]);
+                Err(ambiguous_error(idents, None))
+            }
+            _ => Ok(None),
         }
     }
 
@@ -375,6 +404,12 @@ fn flatten_wildcard_fields(fields: Vec<Expr>) -> Vec<Expr> {
         }
     }
     res
+}
+
+/// Turns the ident of a group key's declaration into the name it is known by.
+pub(super) fn strip_group_keys(mut ident: Ident) -> Ident {
+    ident.path.retain(|part| part != NS_GROUP_KEYS);
+    ident
 }
 
 fn ambiguous_error(idents: HashSet<Ident>, replace_name: Option<&String>) -> Error {

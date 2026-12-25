@@ -19,6 +19,16 @@ pub struct Lineage {
     // A hack that allows name retention when applying `ExprKind::All { except }`
     #[serde(skip)]
     pub prev_columns: Vec<LineageColumn>,
+
+    /// Keys of the enclosing `group`s. They aren't columns of the partition, but
+    /// its pipeline can refer to them by name.
+    #[serde(skip)]
+    pub group_keys: Vec<LineageColumn>,
+
+    /// Names of the `group_keys` that already referred to a column of an input
+    /// before the group.
+    #[serde(skip)]
+    pub ambiguous_group_keys: HashSet<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

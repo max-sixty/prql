@@ -24,6 +24,14 @@
 - _Breaking_: The compile target `sql.glaredb` has been removed, since it was
   never tested after GlareDB's full rewrite, and GlareDB seems to be no longer
   maintained. (@eitsupi, #6172)
+- The pipeline of a `group` can refer to the group's keys by name, as in
+  `derive c = a + 1 | group {c} (aggregate {average c})`. This previously failed
+  with `Unknown name`, or, if the columns of the table weren't known, read `c`
+  as a column of the table. The keys remain excluded from `this.*`. This is a
+  small breaking change — if a computed key shares its name with a column of the
+  table, as in `group {price = price / 10} (aggregate {average price})`, the
+  bare name now refers to the key, or is an `Ambiguous name` error if the query
+  mentions the column. Write `orders.price` for the column. (#4263)
 
 **Features**:
 

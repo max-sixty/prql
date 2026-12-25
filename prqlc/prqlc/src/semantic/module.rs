@@ -1,8 +1,8 @@
 use std::collections::{HashMap, HashSet};
 
 use super::{
-    NS_DEFAULT_DB, NS_INFER, NS_INFER_MODULE, NS_MAIN, NS_PARAM, NS_QUERY_DEF, NS_SELF,
-    NS_SHADOWING_COL, NS_STD, NS_THAT, NS_THIS,
+    NS_DEFAULT_DB, NS_GROUP_KEYS, NS_INFER, NS_INFER_MODULE, NS_MAIN, NS_PARAM, NS_QUERY_DEF,
+    NS_SELF, NS_SHADOWING_COL, NS_STD, NS_THAT, NS_THIS,
 };
 use crate::ir::decl::{Decl, DeclKind, Module, RootModule, TableDecl, TableExpr};
 use crate::ir::pl::{Annotation, Expr, Ident, Lineage, LineageColumn};
@@ -332,6 +332,11 @@ impl Module {
             }
         }
 
+        if !lineage.group_keys.is_empty() {
+            let keys = Decl::from(DeclKind::Module(module_of_group_keys(lineage)));
+            namespace.names.insert(NS_GROUP_KEYS.to_string(), keys);
+        }
+
         // insert namespace._self with correct type
         namespace.names.insert(
             NS_SELF.to_string(),
@@ -342,6 +347,18 @@ impl Module {
     pub(super) fn insert_frame_col(&mut self, namespace: &str, name: String, id: usize) {
         let namespace = self.names.entry(namespace.to_string()).or_default();
         let namespace = namespace.kind.as_module_mut().unwrap();
+
+        // the new column takes the name over from a group key
+        if let Some(DeclKind::Module(keys)) =
+            namespace.names.get_mut(NS_GROUP_KEYS).map(|d| &mut d.kind)
+        {
+            if !matches!(
+                keys.names.get(&name).map(|d| &d.kind),
+                Some(DeclKind::Module(_))
+            ) {
+                keys.names.remove(&name);
+            }
+        }
 
         insert_possibly_shadowing_col(namespace, &name, DeclKind::Column(id).into());
     }
@@ -532,6 +549,89 @@ fn insert_possibly_shadowing_col(namespace: &mut Module, name: &str, decl: Decl)
     } else {
         namespace.names.insert(name.to_string(), decl);
     }
+}
+
+/// Declares the group keys under their full names: `c` for a computed key, and
+/// `foo.c` for a column of an input. The latter is also declared as `c`, unless
+/// another key or an input could have a column of that name. A column of the
+/// partition takes the bare name over from a key. If the name is ambiguous, it's
+/// declared as an import of the column that it could also refer to.
+fn module_of_group_keys(lineage: &Lineage) -> Module {
+    let names = |columns: &[LineageColumn], name: &str| {
+        (columns.iter())
+            .filter(|c| matches!(c, LineageColumn::Single { name: Some(n), .. } if n.name == name))
+            .count()
+    };
+    let other_wildcard = |input_name: &String| {
+        lineage.columns.iter().any(|c| {
+            (c.as_all())
+                .and_then(|(input_id, _)| lineage.find_input(*input_id))
+                .is_some_and(|input| input.name != *input_name)
+        })
+    };
+
+    // the column of an input that an ambiguous name could refer to
+    let input_column = |name: &String| {
+        if !lineage.ambiguous_group_keys.contains(name) {
+            return None;
+        }
+        (lineage.columns.iter().chain(&lineage.group_keys)).find_map(|c| match c {
+            LineageColumn::Single { name: Some(n), .. } if n.name == *name => {
+                (!n.path.is_empty()).then(|| n.clone())
+            }
+            LineageColumn::All { input_id, except } if !except.contains(name) => {
+                let input = lineage.find_input(*input_id)?;
+                Some(Ident::from_path(vec![&input.name, name]))
+            }
+            _ => None,
+        })
+    };
+    let is_computed_column = |name: &String| {
+        (lineage.columns.iter()).any(|c| {
+            matches!(c, LineageColumn::Single { name: Some(n), .. } if n.path.is_empty() && n.name == *name)
+        })
+    };
+
+    let mut module = Module::default();
+    let mut by_bare_name = Vec::new();
+    for (index, key) in lineage.group_keys.iter().enumerate() {
+        let LineageColumn::Single {
+            name: Some(name),
+            target_id,
+            ..
+        } = key
+        else {
+            continue;
+        };
+        let is_taken = names(&lineage.columns, &name.name) > 0;
+        let decl = Decl {
+            kind: DeclKind::Column(*target_id),
+            // list the keys after the columns
+            order: lineage.columns.len() + index + 1,
+            ..Default::default()
+        };
+
+        if let Some(input_name) = name.path.first() {
+            // this can only fail for an input within an input, which don't exist
+            let _ = module.insert(name.clone(), decl);
+            let is_unique = names(&lineage.group_keys, &name.name) == 1;
+            if !is_taken && is_unique && !other_wildcard(input_name) {
+                let fq_ident = Ident::from_path(vec![NS_THIS, NS_GROUP_KEYS]) + name.clone();
+                by_bare_name.push((&name.name, DeclKind::Import(fq_ident).into()));
+            }
+        } else if is_computed_column(&name.name) {
+            continue;
+        } else if let Some(column) = input_column(&name.name) {
+            let fq_ident = Ident::from_name(NS_THIS) + column;
+            by_bare_name.push((&name.name, DeclKind::Import(fq_ident).into()));
+        } else if !is_taken {
+            by_bare_name.push((&name.name, decl));
+        }
+    }
+    for (name, decl) in by_bare_name {
+        module.names.insert(name.clone(), decl);
+    }
+    module
 }
 
 pub fn ty_of_lineage(lineage: &Lineage) -> Ty {

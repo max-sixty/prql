@@ -4,9 +4,10 @@ use crate::ir::decl::{DeclKind, Module};
 use crate::ir::pl;
 use crate::ir::pl::PlFold;
 use crate::pr::{Ty, TyKind, TyTupleField};
-use crate::semantic::resolver::{flatten, types, Resolver};
+use crate::semantic::resolver::{flatten, names::strip_group_keys, types, Resolver};
 use crate::semantic::{
-    write_pl, NS_INFER, NS_SELF, NS_SHADOWING_COL, NS_THAT, NS_THIS, STD_LIB_SOURCE_ID,
+    write_pl, NS_GROUP_KEYS, NS_INFER, NS_SELF, NS_SHADOWING_COL, NS_THAT, NS_THIS,
+    STD_LIB_SOURCE_ID,
 };
 use crate::utils::IdGenerator;
 use crate::Result;
@@ -120,7 +121,7 @@ impl pl::PlFold for Resolver<'_> {
                         ..node
                     },
                     DeclKind::Column(target_id) => pl::Expr {
-                        kind: pl::ExprKind::Ident(fq_ident),
+                        kind: pl::ExprKind::Ident(strip_group_keys(fq_ident)),
                         target_id: Some(*target_id),
                         ..node
                     },
@@ -420,8 +421,9 @@ impl Resolver<'_> {
 
         for (name, decl) in module.names.iter().sorted_by_key(|(_, d)| d.order) {
             // a column nested here only to shadow the relation's name is not
-            // part of the relation's own wildcard expansion
-            if name == NS_SHADOWING_COL {
+            // part of the relation's own wildcard expansion, and neither are the
+            // keys of a group
+            if name == NS_SHADOWING_COL || name == NS_GROUP_KEYS {
                 continue;
             }
             res.push(match &decl.kind {

@@ -120,6 +120,11 @@ pub const NS_INFER_MODULE: &str = "_infer_module";
 // shadowing column (see `Module::lookup` and the ident resolver).
 pub const NS_SHADOWING_COL: &str = "_shadowing_col";
 
+// contains the keys of the enclosing `group`s, within `this`. Keeping them apart
+// from the columns leaves them out of `this.*`, and lets a name such as `min`
+// refer to the function even when a key shares it.
+pub const NS_GROUP_KEYS: &str = "_group_keys";
+
 impl Stmt {
     pub fn new(kind: StmtKind) -> Stmt {
         Stmt {

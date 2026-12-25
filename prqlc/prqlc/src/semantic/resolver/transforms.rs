@@ -134,7 +134,7 @@ impl Resolver<'_> {
 
                 // construct the relation that is passed into the pipeline
                 // (when generics are a thing, this can be removed)
-                let partition = {
+                let mut partition = {
                     let partition = Expr::new(ExprKind::All {
                         within: Box::new(Expr::new(Ident::from_name(NS_THIS))),
                         except: by.clone(),
@@ -149,6 +149,11 @@ impl Resolver<'_> {
                     // fold, so lineage and types are inferred
                     self.fold_expr(partition)?
                 };
+                // the pipeline can still refer to the keys
+                if let Some(lineage) = &mut partition.lineage {
+                    let input = &partition.kind.as_transform_call().unwrap().input;
+                    self.add_group_keys(lineage, input.lineage.as_ref().unwrap(), &by);
+                }
                 let pipeline = self.fold_by_simulating_eval(pipeline, &partition)?;
 
                 // unpack tbl back out
@@ -779,6 +784,87 @@ fn into_literal_range(range: (Expr, Expr)) -> Result<(Option<i64>, Option<i64>)>
 }
 
 impl Resolver<'_> {
+    /// Makes the keys of a group known to its pipeline, given the lineage of the
+    /// group's input. Includes the keys of outer groups.
+    fn add_group_keys(&self, partition: &mut Lineage, input: &Lineage, by: &Expr) {
+        let mut ambiguous = HashSet::new();
+        let mut keys = Vec::new();
+        // separately, so that a key doesn't lose its name to a later one
+        let fields = by.kind.as_tuple().map_or(std::slice::from_ref(by), |f| f);
+        for field in fields {
+            let mut lineage = Lineage {
+                inputs: input.inputs.clone(),
+                ..Default::default()
+            };
+            lineage.apply_assigns(field, false);
+            keys.extend(lineage.columns);
+
+            // In `group {a = a / 10} (aggregate {average a})`, `a` could be
+            // either. In `group {a = foo.a}`, both are the same.
+            if let Some(alias) = &field.alias {
+                let same = (field.kind.as_ident()).and_then(|i| i.clone().pop_front().1);
+                if self.is_input_column(input, alias, same.as_ref()) {
+                    ambiguous.insert(alias.clone());
+                }
+            }
+        }
+
+        let key_name = |key: &LineageColumn| key.as_single().and_then(|(name, ..)| name.clone());
+        let outer_keys = (input.group_keys.iter())
+            .filter(|outer| (keys.iter()).all(|key| key_name(key) != key_name(outer)))
+            .cloned()
+            .collect_vec();
+        for name in outer_keys.iter().filter_map(key_name) {
+            if input.ambiguous_group_keys.contains(&name.name) {
+                ambiguous.insert(name.name);
+            }
+        }
+        partition.group_keys = [keys, outer_keys].concat();
+        partition.ambiguous_group_keys = ambiguous;
+    }
+
+    /// Whether a bare name refers to a column of an input other than `except_col`,
+    /// as far as is known. The columns of a table are known once the query has
+    /// referred to them.
+    fn is_input_column(
+        &self,
+        lineage: &Lineage,
+        col_name: &str,
+        except_col: Option<&Ident>,
+    ) -> bool {
+        let mut is_input_column = false;
+        for col in lineage.columns.iter().chain(&lineage.group_keys) {
+            match col {
+                LineageColumn::Single {
+                    name: Some(name), ..
+                } if name.name == col_name => {
+                    if name.path.is_empty() {
+                        // a computed column hides the input's
+                        return false;
+                    }
+                    is_input_column |= Some(name) != except_col;
+                }
+                LineageColumn::All { input_id, except } if !except.contains(col_name) => {
+                    is_input_column |= (lineage.find_input(*input_id))
+                        .filter(|input| {
+                            let col = Ident::from_path(vec![input.name.as_str(), col_name]);
+                            Some(&col) != except_col
+                        })
+                        .and_then(|input| self.root_mod.module.get(&input.table))
+                        .and_then(|decl| decl.kind.as_table_decl()?.ty.as_ref()?.as_relation())
+                        .is_some_and(|cols| {
+                            cols.iter().any(|c| {
+                                c.as_single()
+                                    .is_some_and(|(n, _)| n.as_deref() == Some(col_name))
+                            })
+                        });
+                }
+                _ => {}
+            }
+        }
+        is_input_column
+    }
+
     /// Simulate evaluation of the inner pipeline of group or window
     // Creates a dummy node that acts as value that pipeline can be resolved upon.
     fn fold_by_simulating_eval(&mut self, pipeline: Expr, val: &Expr) -> Result<Expr> {
@@ -1220,7 +1306,7 @@ impl Lineage {
             input.name.clone_from(&alias);
         }
 
-        for col in &mut self.columns {
+        for col in self.columns.iter_mut().chain(&mut self.group_keys) {
             match col {
                 LineageColumn::All { .. } => {}
                 LineageColumn::Single {

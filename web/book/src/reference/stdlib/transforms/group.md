@@ -7,6 +7,9 @@ group {key_columns} (pipeline)
 ```
 
 The partitioning of groups is determined by the `key_columns` (first argument).
+The pipeline can refer to them by name, but `this.*` within it doesn't include
+them. Where a key shares its name with a column of the table, write
+`table.column` for the column.
 
 The most conventional use of `group` is with `aggregate`:
 
