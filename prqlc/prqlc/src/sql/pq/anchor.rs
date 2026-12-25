@@ -253,6 +253,10 @@ pub(super) fn anchor_split(
     for old_cid in cols_at_split {
         let new_cid = ctx.cid.gen();
 
+        if ctx.is_name_taken(*old_cid, cols_at_split) {
+            let name = ctx.col_name.gen();
+            ctx.column_names.insert(*old_cid, name);
+        }
         let old_name = ctx.ensure_column_name(*old_cid).cloned();
 
         let mut new_name = old_name;

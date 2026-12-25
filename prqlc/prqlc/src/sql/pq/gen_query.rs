@@ -349,12 +349,29 @@ fn compile_loop(
 }
 
 fn ensure_names(transforms: &[pq::SqlTransform], ctx: &mut AnchorContext) {
+    let selected = (transforms.iter())
+        .find_map(|t| t.as_super().and_then(|t| t.as_select()))
+        .unwrap();
+
+    // A relation column keeps the name it had before the pipeline was split. If a new column
+    // shadows it, it has to give that name up.
+    for (i, cid) in selected.iter().enumerate() {
+        let is_shadowed = (selected[i + 1..].iter()).any(|c| {
+            ctx.column_decls[c].is_compute() && ctx.column_names.get(c) == ctx.column_names.get(cid)
+        });
+        if is_shadowed && ctx.column_decls[cid].is_relation_column() {
+            ctx.column_names.remove(cid);
+        }
+    }
+
     for t in transforms {
         if let pq::SqlTransform::Super(rq::Transform::Sort(columns))
         | pq::SqlTransform::Sort(columns) = t
         {
             for r in columns {
-                ctx.ensure_column_name(r.column);
+                if !ctx.is_name_taken(r.column, selected) {
+                    ctx.ensure_column_name(r.column);
+                }
             }
         }
     }

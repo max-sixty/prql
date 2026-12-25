@@ -194,6 +194,23 @@ impl AnchorContext {
         Some(entry.or_insert_with(|| self.col_name.gen()))
     }
 
+    /// True iff `cid` hasn't been named yet and the name of its column in the relation
+    /// is already the name of a new column among `columns`.
+    ///
+    /// A column that a wildcard among `columns` pulls in keeps its name regardless.
+    pub(super) fn is_name_taken(&self, cid: CId, columns: &[CId]) -> bool {
+        let ColumnDecl::RelationColumn(_, _, RelationColumn::Single(Some(name))) =
+            &self.column_decls[&cid]
+        else {
+            return false;
+        };
+        !self.column_names.contains_key(&cid)
+            && !self.is_in_wildcard(&cid, columns)
+            && (columns.iter()).any(|c| {
+                self.column_decls[c].is_compute() && self.column_names.get(c) == Some(name)
+            })
+    }
+
     /// True iff `cid` is a column of a relation whose wildcard is among `columns`.
     pub(super) fn is_in_wildcard(&self, cid: &CId, columns: &[CId]) -> bool {
         let ColumnDecl::RelationColumn(riid, _, _) = &self.column_decls[cid] else {
