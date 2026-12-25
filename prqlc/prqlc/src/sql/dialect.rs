@@ -651,6 +651,11 @@ impl DialectHandler for ClickHouseDialect {
         true
     }
 
+    fn column_exclude(&self) -> Option<ColumnExclude> {
+        // https://clickhouse.com/docs/en/sql-reference/statements/select#except
+        Some(ColumnExclude::Except)
+    }
+
     // https://clickhouse.com/docs/en/sql-reference/functions/date-time-functions#formatDateTimeInJodaSyntax
     fn translate_chrono_item(&self, item: Item) -> Result<String> {
         Ok(match item {
