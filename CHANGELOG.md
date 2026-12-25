@@ -461,6 +461,8 @@
 - Where a `let` variable shares a column's name, the error for reading that
   column from another table says that the name refers to the variable, and how
   to write either. (@max-sixty, #6728)
+- A long query no longer overflows the stack when `prqlc` is used as a library
+  with a small one, such as the main thread on Windows. (@max-sixty, #6730)
 
 **Documentation**:
 
