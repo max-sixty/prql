@@ -78,7 +78,9 @@ fn translate_select_pipeline(
     let table_count = count_tables(&pipeline);
     log::debug!("atomic query contains {table_count} tables");
     ctx.push_query();
-    ctx.query.omit_ident_prefix = table_count == 1;
+    let omit_ident_prefix = table_count == 1
+        && !(ctx.dialect.aliases_shadow_columns() && has_shadowed_column(&pipeline, ctx));
+    ctx.query.omit_ident_prefix = omit_ident_prefix;
     ctx.query.pre_projection = true;
 
     let from_riid = pipeline.iter().find_map(|t| t.as_from()).map(|r| r.riid);
@@ -125,7 +127,7 @@ fn translate_select_pipeline(
     let distinct_ons = pipeline.pluck(|t| t.into_distinct_on());
 
     // Shadowed columns have to be qualified, which a path such as `file.csv` can't do.
-    if table_count == 1
+    if omit_ident_prefix
         && (order_by.last().into_iter().flatten().map(|s| s.column))
             .chain(distinct_ons.iter().flatten().copied())
             .any(|cid| is_shadowed(cid, &projection, ctx))
@@ -144,7 +146,7 @@ fn translate_select_pipeline(
                 .into_iter()
                 .map(|id| {
                     ctx.query.omit_ident_prefix =
-                        table_count == 1 && !is_shadowed(id, &projection, ctx);
+                        omit_ident_prefix && !is_shadowed(id, &projection, ctx);
                     translate_cid(id, ctx).map(|x| x.into_ast())
                 })
                 .collect::<Result<Vec<_>>>()?,
@@ -152,7 +154,7 @@ fn translate_select_pipeline(
     } else {
         None
     };
-    ctx.query.omit_ident_prefix = table_count == 1;
+    ctx.query.omit_ident_prefix = omit_ident_prefix;
 
     // When we have DISTINCT ON, we must have at least a wildcard in the projection
     // (PostgreSQL requires DISTINCT ON to have a non-empty SELECT list)
@@ -219,7 +221,7 @@ fn translate_select_pipeline(
                     // An alias in the projection takes precedence over a column of
                     // the same name, so that column has to be qualified.
                     ctx.query.omit_ident_prefix =
-                        table_count == 1 && !is_shadowed(s.column, &projection, ctx);
+                        omit_ident_prefix && !is_shadowed(s.column, &projection, ctx);
                     // A column that isn't selected has no alias to refer to.
                     ctx.query.pre_projection = !selected.contains(&s.column);
                     translate_column_sort(s, ctx)
@@ -302,6 +304,35 @@ fn translate_select_pipeline(
             having,
             ..default_select()
         })))
+    })
+}
+
+/// True iff the SELECT gives an expression the name of a column of the FROM relation and
+/// there is anything besides that expression which could refer to the column.
+fn has_shadowed_column(pipeline: &[Transform], ctx: &Context) -> bool {
+    let anchor = &ctx.anchor;
+    let from = pipeline.iter().find_map(|t| t.as_from());
+    let selected = pipeline.iter().find_map(|t| t.as_select());
+    let (Some(from), Some(selected)) = (from, selected) else {
+        return false;
+    };
+    // (ORDER BY is qualified separately)
+    let is_select_only = (pipeline.iter()).all(|t| t.is_from() || t.is_select() || t.is_sort());
+    if selected.len() == 1 && is_select_only {
+        return false;
+    }
+    let columns = &anchor.relation_instances[&from.riid].original_cids;
+    let mut names = (columns.iter()).filter_map(|c| {
+        anchor.column_decls[c]
+            .as_relation_column()?
+            .2
+            .as_single()?
+            .as_ref()
+    });
+    names.any(|name| {
+        (selected.iter()).any(|c| {
+            anchor.column_decls[c].is_compute() && anchor.column_names.get(c) == Some(name)
+        })
     })
 }
 
