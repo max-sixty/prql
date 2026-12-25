@@ -448,6 +448,51 @@ impl RootModule {
         Ok(())
     }
 
+    /// Explains an unnamed column of a table that is the value of a variable, as
+    /// `name` is in `let name = 'a'` and `let foo = (from t | select {id, name})`,
+    /// where a column of `t` might have been meant. With `column`, looks only for
+    /// a variable of that name.
+    pub(super) fn explain_variable_as_column(
+        &self,
+        table: &Ident,
+        column: Option<&str>,
+    ) -> Option<String> {
+        let table_decl = self.module.get(table)?.kind.as_table_decl()?;
+        let table_expr = table_decl.expr.as_relation_var()?;
+        let lineage = table_expr.lineage.as_ref()?;
+        let unnamed: HashSet<usize> = (lineage.columns.iter())
+            .filter_map(|col| match col {
+                LineageColumn::Single {
+                    name: None,
+                    target_id,
+                    ..
+                } => Some(*target_id),
+                _ => None,
+            })
+            .collect();
+
+        let is_in_table = |span: &Option<Span>| {
+            table_expr.span.zip(*span).is_some_and(|(table, span)| {
+                table.source_id == span.source_id
+                    && table.start <= span.start
+                    && span.end <= table.end
+            })
+        };
+
+        let (_, variable, _) = (self.variable_refs.iter())
+            .filter(|(id, _, _)| unnamed.contains(id))
+            .filter(|(_, ident, _)| column.is_none_or(|column| column == ident.name))
+            // leaves out function parameters, which are out of scope by now
+            .filter(|(_, ident, _)| self.module.get(ident).is_some())
+            // the last reference, preferably one that is written in the table
+            .max_by_key(|(_, _, span)| is_in_table(span))?;
+        Some(format!(
+            "in `{}`, `{variable}` refers to a variable; `this.{name}` would refer to a column, and `{name} = {variable}` would name the variable's value",
+            table.name,
+            name = variable.name
+        ))
+    }
+
     /// Finds that main pipeline given a path to either main itself or its parent module.
     /// Returns main expr and fq ident of the decl.
     pub fn find_main_rel(&self, path: &[String]) -> Result<(&TableExpr, Ident), HintAndSpan> {

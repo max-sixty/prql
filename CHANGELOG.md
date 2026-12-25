@@ -455,6 +455,9 @@
   `derive {total = total * 0}`, is the one a later step reads. It previously
   read the original column in DuckDB and SQLite, and was ambiguous in Postgres.
   (@max-sixty, #6727)
+- Where a `let` variable shares a column's name, the error for reading that
+  column from another table says that the name refers to the variable, and how
+  to write either. (@max-sixty, #6728)
 
 **Documentation**:
 
