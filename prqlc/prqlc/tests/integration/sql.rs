@@ -5722,6 +5722,22 @@ fn test_name_shadowing_sort_and_filter() {
       a > 1
     ");
 
+    // nor does an aggregate shadow the key it's beside
+    assert_snapshot!(compile(r#"
+    from x
+    join y (==id)
+    group {x.id} (aggregate {id = max y.id})
+    "#).unwrap(), @"
+    SELECT
+      x.id,
+      MAX(y.id) AS id
+    FROM
+      x
+      INNER JOIN y ON x.id = y.id
+    GROUP BY
+      x.id
+    ");
+
     // shadowed after the pipeline is split
     assert_snapshot!(compile(r#"
     from x

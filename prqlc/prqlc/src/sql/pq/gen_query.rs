@@ -352,7 +352,7 @@ fn compile_loop(
 fn ensure_names(transforms: &[pq::SqlTransform], ctx: &mut AnchorContext) {
     let select = (transforms.iter()).find_map(|t| t.as_super().and_then(|t| t.as_select()));
     if let Some(selected) = select {
-        ctx.yield_shadowed_names(selected);
+        ctx.yield_shadowed_names(transforms, selected);
     }
 
     for t in transforms {

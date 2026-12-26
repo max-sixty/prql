@@ -206,7 +206,13 @@ impl AnchorContext {
     /// Settles which columns of a SELECT go by a name that several of them have. A
     /// computed column takes the name of a relation's column, which then gets a
     /// generated one, except where it's selected with a `*` and can't be renamed.
-    pub(super) fn yield_shadowed_names(&mut self, selected: &[CId]) {
+    ///
+    /// Beside a join, a relation's column is qualified, so it can keep the name.
+    pub(super) fn yield_shadowed_names(&mut self, pipeline: &[SqlTransform], selected: &[CId]) {
+        if (pipeline.iter()).any(|t| matches!(t, SqlTransform::Join { .. })) {
+            return;
+        }
+
         let computed: HashSet<String> = (selected.iter())
             .filter(|cid| (self.column_decls.get(cid)).is_some_and(|d| d.is_compute()))
             .filter_map(|cid| self.column_names.get(cid).cloned())
