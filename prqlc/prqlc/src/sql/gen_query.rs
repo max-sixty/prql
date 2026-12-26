@@ -2,6 +2,8 @@
 //! then to a String. We use sqlparser because it's trivial to create the string
 //! once it's in their AST (it's just `.to_string()`). It also lets us support a
 //! few dialects of SQL immediately.
+use std::collections::HashSet;
+
 use itertools::Itertools;
 use regex::Regex;
 use sqlparser::ast::{
@@ -78,8 +80,10 @@ fn translate_select_pipeline(
     let table_count = count_tables(&pipeline);
     log::debug!("atomic query contains {table_count} tables");
     ctx.push_query();
-    ctx.query.omit_ident_prefix = table_count == 1
-        && !(ctx.dialect.aliases_shadow_columns() && has_shadowed_column(&pipeline, ctx));
+    let qualify_shadowed = table_count == 1
+        && ctx.dialect.aliases_shadow_columns()
+        && has_shadowed_column(&pipeline, ctx);
+    ctx.query.omit_ident_prefix = table_count == 1 && !qualify_shadowed;
     ctx.query.pre_projection = true;
 
     let mut from: Vec<_> = pipeline
@@ -118,6 +122,9 @@ fn translate_select_pipeline(
     let selected = projection.clone();
     let projection = translate_wildcards(&ctx.anchor, projection, true);
     let mut projection = translate_select_items(projection.0, projection.1, ctx)?;
+    if qualify_shadowed {
+        drop_repeated_names(&mut projection);
+    }
 
     let order_by = pipeline.pluck(|t| t.into_sort());
     let takes = pipeline.pluck(|t| t.into_take());
@@ -335,6 +342,22 @@ fn has_shadowed_column(pipeline: &[Transform], ctx: &Context) -> bool {
             anchor.column_decls[c].is_compute() && anchor.column_names.get(c) == Some(name)
         })
     })
+}
+
+/// Drops the columns that come after an alias with their name. Without a qualifier, they
+/// are dropped as duplicates of the alias.
+fn drop_repeated_names(projection: &mut Vec<SelectItem>) {
+    let mut aliases = HashSet::new();
+    projection.retain(|item| match item {
+        SelectItem::ExprWithAlias { alias, .. } => {
+            aliases.insert(alias.value.clone());
+            true
+        }
+        SelectItem::UnnamedExpr(sql_ast::Expr::CompoundIdentifier(parts)) => {
+            !(parts.last()).is_some_and(|name| aliases.contains(&name.value))
+        }
+        _ => true,
+    });
 }
 
 /// Translates a column for `ORDER BY` or `DISTINCT ON`, where a bare name refers to

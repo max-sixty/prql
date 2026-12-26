@@ -5630,6 +5630,22 @@ fn test_name_shadowing_clickhouse() {
     WHERE
       a.x > 4
     ");
+
+    // the key takes the place of `x`
+    assert_snapshot!(compile(r#"
+    prql target:sql.clickhouse
+
+    from a
+    select {id, x, y}
+    group {x = y % 2} (take 1)
+    "#).unwrap(), @"
+    SELECT DISTINCT
+      ON (a.y % 2) a.y % 2 AS x,
+      a.id,
+      a.y
+    FROM
+      a
+    ");
 }
 
 #[test]
