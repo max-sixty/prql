@@ -1255,7 +1255,9 @@ fn expand_wildcard(
             let new_name = match known.get(&name) {
                 Some(new_name) => new_name.clone(),
                 None if except.contains(&name) => return None,
-                None if is_shadowed(&name, cid) => None,
+                // SQL has no name for a column whose name another one has taken, except
+                // beside a join, where it's qualified
+                None if frame.inputs.len() == 1 && is_shadowed(&name, cid) => return None,
                 None => Some(name.clone()),
             };
             let leading = input.leading.iter().position(|l| *l == name);
@@ -1726,7 +1728,6 @@ mod test {
         )
         SELECT
           x,
-          y AS _expr_0,
           y + 1 AS y
         FROM
           table_0
@@ -1748,7 +1749,6 @@ mod test {
         table_0 AS (
           SELECT
             id,
-            b AS _expr_0,
             b * 2 AS b,
             b * 2 + 1 AS c
           FROM
@@ -1798,7 +1798,7 @@ mod test {
             u.d,
             u.a,
             table_2.id,
-            table_2.a AS _expr_0,
+            table_2.a,
             table_2.b
           FROM
             u
