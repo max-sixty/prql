@@ -231,8 +231,8 @@ enum LoweredTarget {
     Compute(CId),
 
     /// Lowered node was a pipeline input.
-    /// Contains mapping from column names to CIds, along with order in frame.
-    Input(HashMap<RelationColumn, (CId, usize)>),
+    /// Contains its columns and their CIds, in order. More than one can be unnamed.
+    Input(Vec<(RelationColumn, CId)>),
 }
 
 impl Lowerer {
@@ -505,7 +505,7 @@ impl Lowerer {
                     }
                 }
                 LoweredTarget::Input(mapping) => {
-                    for (cid, _) in mapping.values_mut() {
+                    for (_, cid) in mapping {
                         if let Some(new) = redirects.get(cid) {
                             *cid = *new;
                         }
@@ -533,14 +533,8 @@ impl Lowerer {
 
         log::debug!("... columns = {columns:?}");
 
-        let input_cids: HashMap<_, _> = columns
-            .iter()
-            .cloned()
-            .enumerate()
-            .map(|(index, (col, cid))| (col, (cid, index)))
-            .collect();
         self.node_mapping
-            .insert(id, LoweredTarget::Input(input_cids));
+            .insert(id, LoweredTarget::Input(columns.clone()));
         rq::TableRef {
             source: tid,
             name,
@@ -796,9 +790,7 @@ impl Lowerer {
                         LoweredTarget::Compute(_cid) => unreachable!(),
                         LoweredTarget::Input(input_cols) => input_cols,
                     };
-                    let input_cols = (input_cols.iter())
-                        .sorted_by_key(|(_, (_, position))| *position)
-                        .map(|(col, (cid, _))| (col.clone(), *cid))
+                    let input_cols = (input_cols.iter().cloned())
                         .filter(|(_, cid)| !self.replaced.contains(cid));
 
                     if input_cols.clone().any(|(col, _)| col.is_wildcard()) {
@@ -857,7 +849,16 @@ impl Lowerer {
             unreachable!("a relation always ends with a Select")
         };
         for i in 0..cids.len() {
-            if cids[..i].contains(&cids[i]) {
+            // a wildcard has the column itself, so that's not a repeat of a listed one
+            let in_wildcard = self.node_mapping.values().any(|target| match target {
+                LoweredTarget::Input(cols) => {
+                    cols.iter().any(|(_, cid)| *cid == cids[i])
+                        && (cols.iter()).any(|(col, cid)| col.is_wildcard() && cids.contains(cid))
+                }
+                LoweredTarget::Compute(_) => false,
+            });
+            let seen = cids[..i].iter().filter(|cid| **cid == cids[i]).count();
+            if seen > usize::from(in_wildcard) {
                 let id = self.cid.gen();
                 transforms.push(Transform::Compute(rq::Compute {
                     id,
@@ -881,11 +882,7 @@ impl Lowerer {
             let input_id = exprs.target_id.as_ref().unwrap();
             let id_mapping = self.node_mapping.get(input_id).unwrap();
             let input_columns = id_mapping.as_input().unwrap();
-            return Ok(input_columns
-                .iter()
-                .sorted_by_key(|c| c.1 .1)
-                .map(|(_, (cid, _))| *cid)
-                .collect_vec());
+            return Ok(input_columns.iter().map(|(_, cid)| *cid).collect_vec());
         }
 
         let mut r = Vec::new();
@@ -1201,7 +1198,7 @@ impl Lowerer {
                 };
                 log::trace!("lookup cid of name={name:?} in input {input_columns:?}");
 
-                if let Some((cid, _)) = input_columns.get(&name) {
+                if let Some((_, cid)) = input_columns.iter().find(|(col, _)| *col == name) {
                     *cid
                 } else {
                     return Err(Error::new_assert(format!(
@@ -1827,7 +1824,7 @@ mod test {
         WITH
         l AS (
           SELECT
-            a + 1 AS _expr_1,
+            a + 1 AS _expr_2,
             *
           FROM
             t
@@ -1835,7 +1832,7 @@ mod test {
             c > 0
         )
         SELECT
-          _expr_1 + 1 AS n,
+          _expr_2 + 1 AS n,
           *
         FROM
           l
@@ -1911,6 +1908,50 @@ mod test {
           x > 1
         ORDER BY
           d
+        ");
+    }
+
+    #[test]
+    fn test_two_shadowed_columns() {
+        assert_snapshot!(compile(r#"
+        prql target:sql.duckdb
+        let l = (from t | derive {b = b + 1, c = c + 1})
+        from l
+        "#), @"
+        WITH
+        l AS (
+          SELECT
+            *,
+            b + 1 AS b,
+            c + 1 AS c
+          FROM
+            t
+        )
+        SELECT
+          *
+        FROM
+          l
+        ");
+    }
+
+    #[test]
+    fn test_append_column_listed_before_wildcard() {
+        assert_snapshot!(compile(r#"
+        from t
+        select {a, this.*}
+        append (from t | select {b, this.*})
+        "#), @"
+        SELECT
+          a,
+          *
+        FROM
+          t
+        UNION ALL
+        SELECT
+          b,
+          *
+        FROM
+          t
         ");
     }
 
