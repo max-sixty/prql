@@ -889,6 +889,43 @@ mod test {
         "#);
     }
 
+    /// The s-string lists `total`, so `invoices` isn't known to have one.
+    #[test]
+    fn test_column_of_s_string_beside_wildcard() {
+        assert_snapshot!(crate::tests::compile(r#"
+        let data = (
+          from invoices
+          join s"SELECT id, total FROM payments" (==id)
+        )
+        from data
+        filter total > 1
+        "#).unwrap(), @"
+        WITH
+        table_0 AS (
+          SELECT
+            id,
+            total
+          FROM
+            payments
+        ),
+        data AS (
+          SELECT
+            invoices.*,
+            table_0.id,
+            table_0.total
+          FROM
+            invoices
+            INNER JOIN table_0 ON invoices.id = table_0.id
+        )
+        SELECT
+          *
+        FROM
+          data
+        WHERE
+          total > 1
+        ");
+    }
+
     #[test]
     fn test_column_shadows_wildcard_column_sort() {
         // the relation is sorted by the original `total`

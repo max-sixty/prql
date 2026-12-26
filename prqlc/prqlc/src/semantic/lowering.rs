@@ -1271,9 +1271,32 @@ fn try_extract_sql_columns(
     columns: Vec<RelationColumn>,
     items: &[InterpolateItem<rq::Expr>],
 ) -> Vec<RelationColumn> {
-    use sqlparser::ast;
+    let sql_columns = match list_sql_columns(items) {
+        Ok(sql_columns) => sql_columns,
+        Err(cause) => {
+            log::warn!("Could not extract SQL columns: {cause}");
+            return columns;
+        }
+    };
 
-    let mut has_wildcard = false;
+    // keep the order of the SQL, since the columns might be matched by position
+    sql_columns
+        .into_iter()
+        .map(|col| RelationColumn::Single(Some(col)))
+        .chain(
+            columns
+                .into_iter()
+                .filter(|column| matches!(column, RelationColumn::Single(_))),
+        )
+        .collect()
+}
+
+/// Names of the columns that an S-String selects, in order. An error if they can't be
+/// told from the SQL, as with a wildcard.
+pub(super) fn list_sql_columns<T: std::fmt::Debug>(
+    items: &[InterpolateItem<T>],
+) -> Result<Vec<String>, String> {
+    use sqlparser::ast;
 
     let sql_columns = items
         .iter()
@@ -1311,7 +1334,6 @@ fn try_extract_sql_columns(
                                 ),
                                 ast::SelectItem::QualifiedWildcard(_, _)
                                 | ast::SelectItem::Wildcard(_) => {
-                                    has_wildcard = true;
                                     Err("columns contain a wildcard".into())
                                 }
                             })
@@ -1327,36 +1349,10 @@ fn try_extract_sql_columns(
                 "could not extract columns from item {item:?}: not a string"
             )),
         })
-        .collect::<Result<Vec<Vec<String>>, _>>();
+        .collect::<Result<Vec<Vec<String>>, _>>()?;
 
-    let sql_columns = match sql_columns {
-        Ok(sql_columns) => sql_columns,
-        Err(cause) => {
-            log::warn!("Could not extract SQL columns: {cause}");
-            return columns;
-        }
-    }
-    .into_iter()
-    .flatten()
     // deduplicate extracted columns, but preserve their order
-    .unique()
-    .collect_vec();
-
-    if has_wildcard {
-        log::debug!("s-string contains a wildcard, skipping column extraction");
-        return columns;
-    }
-
-    // keep the order of the SQL, since the columns might be matched by position
-    sql_columns
-        .into_iter()
-        .map(|col| RelationColumn::Single(Some(col)))
-        .chain(
-            columns
-                .into_iter()
-                .filter(|column| matches!(column, RelationColumn::Single(_))),
-        )
-        .collect()
+    Ok(sql_columns.into_iter().flatten().unique().collect())
 }
 
 fn str_lit(string: String) -> rq::Expr {
