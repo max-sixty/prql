@@ -87,6 +87,10 @@ pub(super) fn split_off_back(
 
     let mut inputs_avail = HashSet::new();
 
+    // Both sides of a set operation have the same columns, so what precedes it can't
+    // add one to the SELECT.
+    let mut set_operation_columns: Option<Vec<CId>> = None;
+
     // iterate backwards
     let mut curr_pipeline_rev = Vec::new();
     'pipeline: while let Some(transform) = pipeline.pop() {
@@ -112,7 +116,10 @@ pub(super) fn split_off_back(
         }
 
         // anchor and record all requirements
-        let required = get_requirements(&transform, &following_transforms, &inputs_required);
+        let mut required = get_requirements(&transform, &following_transforms, &inputs_required);
+        if let Some(columns) = &set_operation_columns {
+            required = required.select_only(columns);
+        }
         log::debug!(".. transform {} requires {required:?}", transform.as_str(),);
         inputs_required = inputs_required.append(required.clone());
 
@@ -149,6 +156,10 @@ pub(super) fn split_off_back(
                 }
             }
             _ => (),
+        }
+
+        if transform.is_set_operation() {
+            set_operation_columns = Some(ctx.determine_select_columns(&pipeline));
         }
 
         // push into current pipeline
@@ -530,6 +541,14 @@ impl Requirements {
     pub fn should_select(mut self, selected: bool) -> Self {
         for r in &mut self.0 {
             r.selected = selected;
+        }
+        self
+    }
+
+    /// Selects no other columns than these.
+    pub fn select_only(mut self, columns: &[CId]) -> Self {
+        for r in &mut self.0 {
+            r.selected &= columns.contains(&r.col);
         }
         self
     }
