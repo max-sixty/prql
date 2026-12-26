@@ -260,13 +260,25 @@ pub(super) fn anchor_split(
 
     log::debug!("split pipeline, first pipeline output: {cols_at_split:?}");
 
-    // columns that are either selected by a `*` or not at all
+    // columns that are either selected by a `*`, and only by it, or not at all
     let selected = (atomic.iter()).find_map(|t| t.as_super().and_then(|t| t.as_select()));
     let referenced = CidCollector::collect_references(&preceding, &atomic);
     let only_in_star = |cid: &CId, ctx: &AnchorContext| {
         !referenced.contains(cid)
             && ctx.name_in_star(cid, cols_at_split).is_some()
-            && selected.is_some_and(|s| s.contains(cid) && ctx.name_in_star(cid, s).is_some())
+            && selected.is_some_and(|s| {
+                s.iter().filter(|c| *c == cid).count() == 1 && ctx.name_in_star(cid, s).is_some()
+            })
+    };
+
+    // columns that the atomic pipeline selects under a name that no other one there has
+    let is_only_named = |cid: &CId, ctx: &AnchorContext| {
+        let name = ctx.column_names.get(cid);
+        selected.is_some_and(|s| {
+            s.contains(cid)
+                && s.iter()
+                    .all(|c| c == cid || ctx.column_names.get(c) != name)
+        })
     };
 
     // redefine columns of the atomic pipeline
@@ -282,6 +294,7 @@ pub(super) fn anchor_split(
 
         // A column that comes with a `*` goes by its name there, and only the last SELECT
         // gives it the one it's output as
+        let is_only_named = is_only_named(old_cid, ctx);
         let mut new_name = output_name.clone();
         if let Some(name) = ctx.name_in_star(old_cid, cols_at_split) {
             ctx.column_names.insert(*old_cid, name.clone());
@@ -298,7 +311,9 @@ pub(super) fn anchor_split(
             }
 
             used_new_names.insert(new.clone());
-            let name = output_name.filter(|_| is_output_renamed);
+            // whatever this relation calls the column, the next one outputs it as before
+            let is_kept = is_output_renamed || (is_only_named && !is_hidden);
+            let name = output_name.filter(|_| is_kept);
             ctx.column_names
                 .insert(new_cid, name.unwrap_or_else(|| new.clone()));
         }

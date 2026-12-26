@@ -60,7 +60,8 @@ type Excluded = HashMap<CId, HashSet<CId>>;
 /// - star means "all columns of the table"
 ///
 /// With `keep_renamed`, a star doesn't stand in for a column that has to be selected under
-/// a name other than the one it has in its table.
+/// a name other than the one it has in its table. If that column is selected twice, the
+/// star does stand in for the second one.
 pub(super) fn translate_wildcards(
     ctx: &AnchorContext,
     cols: Vec<CId>,
@@ -89,19 +90,21 @@ pub(super) fn translate_wildcards(
         let Some((cid, in_star)) = star.take() else {
             return;
         };
-        if in_star.is_empty() {
-            return;
-        }
 
-        excluded.insert(cid, in_star);
+        // a star that's selected twice has the columns that either of the two should have
+        (excluded.entry(cid))
+            .and_modify(|e| e.retain(|c| in_star.contains(c)))
+            .or_insert(in_star);
     }
 
     let mut output = Vec::new();
-    for cid in cols {
+    for (index, cid) in cols.iter().copied().enumerate() {
+        let is_repeated = output.contains(&cid);
+
         // don't use cols that have been included by preceding star
         let in_star = star
             .as_mut()
-            .filter(|_| covered_by_star(&cid))
+            .filter(|_| covered_by_star(&cid) || is_repeated)
             .map(|s: &mut (CId, HashSet<CId>)| s.1.remove(&cid))
             .unwrap_or_default();
         if in_star {
@@ -123,11 +126,19 @@ pub(super) fn translate_wildcards(
                 // remove preceding cols that will be included with this star
                 if let Some((_, in_star)) = &mut star {
                     while let Some(prev) = output.pop() {
-                        if !covered_by_star(&prev) || !in_star.remove(&prev) {
+                        let is_covered = covered_by_star(&prev)
+                            || output.contains(&prev)
+                            || cols[index..].contains(&prev);
+                        if !is_covered || !in_star.remove(&prev) {
                             output.push(prev);
                             break;
                         }
                     }
+                }
+
+                // the same star again would only repeat all of its columns
+                if is_repeated {
+                    continue;
                 }
             }
         }
@@ -136,6 +147,7 @@ pub(super) fn translate_wildcards(
     }
 
     exclude(&mut star, &mut excluded);
+    excluded.retain(|_, cids| !cids.is_empty());
     (output, excluded)
 }
 
