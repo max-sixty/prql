@@ -1265,7 +1265,10 @@ fn try_into_window_frame(frame: WindowFrame<rq::Expr>) -> Result<sql_ast::Window
 /// Whether an expression of `ORDER BY` is a constant. This has no effect on the
 /// order, but a number would be read as the position of a column.
 pub(super) fn is_constant_sort(sort: &OrderByExpr) -> bool {
-    matches!(sort.expr, sql_ast::Expr::Value(_)) || sort.expr.to_string().parse::<f64>().is_ok()
+    // `f64` also parses `nan`, `inf` and `infinity`, which are names of columns in SQL
+    let is_number =
+        |expr: &str| expr.contains(|c: char| c.is_ascii_digit()) && expr.parse::<f64>().is_ok();
+    matches!(sort.expr, sql_ast::Expr::Value(_)) || is_number(&sort.expr.to_string())
 }
 
 pub(super) fn translate_column_sort(

@@ -38,32 +38,51 @@ impl Resolver<'_> {
         columns.push(TyTupleField::Single(Some(col_name.to_string()), None));
 
         // also add into input tables of this table expression
+        let table = self.root_mod.module.get(table_ident).unwrap();
+        let table_decl = table.kind.as_table_decl().unwrap();
         if let TableExpr::RelationVar(expr) = &table_decl.expr {
             if let Some(frame) = &expr.lineage {
                 let wildcard_inputs = (frame.columns.iter())
-                    .filter_map(|c| c.as_all())
+                    .filter_map(|c| frame.find_input(*c.as_all()?.0))
+                    .map(|input| input.table.clone())
                     .collect_vec();
 
-                // When several sources have wildcards, the column could come
-                // from any of them. The CTE selects all of their columns, so
-                // charging it to the first one still produces valid SQL and
-                // the database resolves the name (#4723).
-                let Some((input_id, _)) = wildcard_inputs.first() else {
+                let Some((source, others)) = wildcard_inputs.split_first() else {
                     return Err(format!(
                         "Cannot infer where {table_ident}.{col_name} is from"
                     ));
                 };
 
-                // input_id comes from LineageColumn::All in frame.columns.
-                // Should be valid, but if this panics, see #5280 and lowering.rs
-                // for the pattern where columns reference out-of-scope inputs.
-                let input = frame.find_input(**input_id).unwrap();
-                let table_ident = input.table.clone();
-                self.infer_table_column(&table_ident, col_name)?;
+                // When several sources have wildcards, the column could come
+                // from any of them. The CTE selects all of their columns, so
+                // charging it to the first one still produces valid SQL and
+                // the database resolves the name (#4723). But an s-string that
+                // lists the column already has it, and then nothing says that
+                // the first one does.
+                if !others.iter().any(|t| self.lists_column(t, col_name)) {
+                    self.infer_table_column(source, col_name)?;
+                }
             }
         }
 
         Ok(())
+    }
+
+    /// Whether a column comes from an s-string that lists it.
+    fn lists_column(&self, table_ident: &Ident, col_name: &str) -> bool {
+        if let Some(columns) = self.sql_columns.get(table_ident) {
+            return columns.iter().any(|c| c == col_name);
+        }
+        let table = self.root_mod.module.get(table_ident).unwrap();
+        let Some(TableExpr::RelationVar(expr)) = table.kind.as_table_decl().map(|t| &t.expr) else {
+            return false;
+        };
+        let Some(frame) = &expr.lineage else {
+            return false;
+        };
+        (frame.columns.iter())
+            .filter_map(|c| frame.find_input(*c.as_all()?.0))
+            .any(|input| self.lists_column(&input.table, col_name))
     }
 
     /// Converts a identifier that points to a table declaration to lineage of that table.
@@ -84,6 +103,7 @@ impl Resolver<'_> {
             id: input_id,
             name: input_name.clone(),
             table: table_fq.clone(),
+            leading: Vec::new(),
         }];
 
         // TODO: can this panic?

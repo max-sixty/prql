@@ -2141,6 +2141,122 @@ fn test_sort_hidden_column_append() {
     ");
 }
 
+/// Neither side of a set operation can have a column just for sorting
+#[test]
+fn test_sort_hidden_column_remove() {
+    assert_snapshot!(compile(r#"
+    from t
+    sort a
+    select {b}
+    remove (from u | sort a | select {b})
+    "#).unwrap(), @"
+    WITH
+    table_1 AS (
+      SELECT
+        b,
+        a
+      FROM
+        u
+    ),
+    table_0 AS (
+      SELECT
+        b,
+        a
+      FROM
+        table_1
+    )
+    SELECT
+      b
+    FROM
+      t
+    EXCEPT
+      ALL
+    SELECT
+      b
+    FROM
+      table_0
+    ");
+
+    assert_snapshot!(compile(r#"
+    from t
+    sort a
+    select {b}
+    intersect (from u | sort a | select {b})
+    "#).unwrap(), @"
+    WITH
+    table_1 AS (
+      SELECT
+        b,
+        a
+      FROM
+        u
+    ),
+    table_0 AS (
+      SELECT
+        b,
+        a
+      FROM
+        table_1
+    )
+    SELECT
+      b
+    FROM
+      t
+    INTERSECT ALL
+    SELECT
+      b
+    FROM
+      table_0
+    ");
+
+    // the top relation has `b`, so it must keep it
+    assert_snapshot!(compile(r#"
+    from t
+    select {a, b}
+    sort b
+    take 2
+    remove (from u | select {a, b})
+    select {a}
+    "#).unwrap(), @"
+    WITH
+    table_0 AS (
+      SELECT
+        a,
+        b
+      FROM
+        u
+    ),
+    table_1 AS (
+      SELECT
+        *
+      FROM
+        (
+          SELECT
+            a,
+            b
+          FROM
+            t
+          ORDER BY
+            b
+          LIMIT
+            2
+        ) AS table_2
+      EXCEPT
+        ALL
+      SELECT
+        *
+      FROM
+        table_0
+    )
+    SELECT
+      a
+    FROM
+      table_1
+    ORDER BY
+      b
+    ");
+}
+
 /// A `take` needs the columns it's sorted by, even if nothing after it does
 #[test]
 fn test_sort_take_before_group() {
@@ -2259,6 +2375,54 @@ fn test_sort_unselected_constant() {
       table_0
     GROUP BY
       z
+    ");
+}
+
+/// `nan` and `inf` parse as numbers, but are names of columns
+#[test]
+fn test_sort_column_named_like_float() {
+    assert_snapshot!(compile(r#"
+    from t
+    sort {nan, -inf, infinity, b}
+    "#).unwrap(), @"
+    SELECT
+      *
+    FROM
+      t
+    ORDER BY
+      nan,
+      inf DESC,
+      infinity,
+      b
+    ");
+
+    // these are numbers, which would be read as the position of a column
+    assert_snapshot!(compile(r#"
+    from t
+    derive {x = -2.5, y = s"1e3"}
+    sort {x, y, b}
+    take 5
+    group c (aggregate {n = sum d})
+    "#).unwrap(), @"
+    WITH
+    table_0 AS (
+      SELECT
+        c,
+        d
+      FROM
+        t
+      ORDER BY
+        b
+      LIMIT
+        5
+    )
+    SELECT
+      c,
+      COALESCE(SUM(d), 0) AS n
+    FROM
+      table_0
+    GROUP BY
+      c
     ");
 }
 
@@ -8384,6 +8548,74 @@ fn test_append_after_sort_by_unselected_column() {
 }
 
 #[test]
+fn test_append_after_sort_then_select() {
+    // The last `select` uses one of the columns, but the relations still need both.
+    assert_snapshot!(compile(r###"
+    from tb1
+    sort id
+    select {a, b}
+    append (from tb2 | select {c, d})
+    select {a}
+    "###).unwrap(), @"
+    WITH
+    table_1 AS (
+      SELECT
+        a,
+        b
+      FROM
+        tb1
+      UNION ALL
+      SELECT
+        c,
+        d
+      FROM
+        tb2
+    )
+    SELECT
+      a
+    FROM
+      table_1
+    ");
+
+    assert_snapshot!(compile(r###"
+    from tb1
+    sort {a + b}
+    take 5
+    select {a, b}
+    append (from tb2 | select {c, d})
+    select {a}
+    "###).unwrap(), @"
+    WITH
+    table_1 AS (
+      SELECT
+        *
+      FROM
+        (
+          SELECT
+            a,
+            b
+          FROM
+            tb1
+          ORDER BY
+            a + b
+          LIMIT
+            5
+        ) AS table_3
+      UNION ALL
+      SELECT
+        c,
+        d
+      FROM
+        tb2
+    )
+    SELECT
+      a
+    FROM
+      table_1
+    ");
+}
+
+#[test]
 fn test_append_then_rename_param() {
     // `x` is renamed after the set operation, which still has all columns of `d` in order.
     assert_snapshot!(compile(r###"
@@ -8439,8 +8671,8 @@ fn test_append_select_repeated_column() {
     WITH
     table_1 AS (
       SELECT
-        c1 AS _expr_1,
         c1,
+        c1 AS _expr_1,
         c2
       FROM
         tb1

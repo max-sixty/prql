@@ -31,6 +31,11 @@ pub struct LineageInput {
 
     /// Fully qualified name of the table that provides the data for this input.
     pub table: Ident,
+
+    /// Columns that have been listed ahead of the rest, as `b` in
+    /// `select {b, this.*}`. A later `this.*` keeps them there.
+    #[serde(skip)]
+    pub leading: Vec<String>,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize, EnumAsInner, JsonSchema)]

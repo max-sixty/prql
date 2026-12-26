@@ -2,6 +2,7 @@ use super::Resolver;
 use crate::codegen::{write_ty, write_ty_kind};
 use crate::ir::pl::*;
 use crate::pr::{PrimitiveSet, Ty, TyKind, TyTupleField};
+use crate::semantic::lowering::list_sql_columns;
 use crate::Result;
 use crate::{Error, Reason, WithErrorInfo};
 
@@ -117,6 +118,11 @@ impl Resolver<'_> {
                 };
 
                 let frame = self.declare_table_for_literal(id, None, found.alias.clone());
+                if let ExprKind::SString(items) = &found.kind {
+                    if let Ok(columns) = list_sql_columns(items) {
+                        (self.sql_columns).insert(frame.inputs[0].table.clone(), columns);
+                    }
+                }
 
                 // override the empty frame with frame of the new table
                 found.lineage = Some(frame)
