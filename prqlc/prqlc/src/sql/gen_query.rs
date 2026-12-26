@@ -1306,7 +1306,7 @@ mod test {
           _expr_0
         ");
 
-        // the CTE has no `c`, since it renames both
+        // the wildcard has no `c`, since it is listed ahead of it
         assert_snapshot!(crate::tests::compile(r#"
         prql target:sql.duckdb
         from t
@@ -1318,20 +1318,19 @@ mod test {
         WITH
         table_0 AS (
           SELECT
-            a + 1 AS _expr_1,
+            a + 1 AS c,
             c AS _expr_0,
             * EXCLUDE (c),
-            a + b AS _expr_2
+            a + b AS _expr_1
           FROM
             t
         )
         SELECT
-          * EXCLUDE (_expr_2),
-          _expr_1 AS c
+          * EXCLUDE (_expr_1)
         FROM
           table_0
         ORDER BY
-          _expr_2
+          _expr_1
         ");
 
         // `b` would be ambiguous in `SELECT b, * FROM table_0`
