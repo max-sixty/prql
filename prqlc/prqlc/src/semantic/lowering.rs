@@ -802,6 +802,10 @@ impl Lowerer {
                         .filter(|(_, cid)| !self.replaced.contains(cid));
 
                     if input_cols.clone().any(|(col, _)| col.is_wildcard()) {
+                        // SQL drops a column ahead of a `*` that has it, and the ones that
+                        // have been listed have to stay there, so repeat them there
+                        let listed: HashSet<_> = columns.iter().map(|(_, cid)| *cid).collect();
+                        let input_cols = input_cols.sorted_by_key(|(_, cid)| !listed.contains(cid));
                         columns.extend(input_cols.filter_map(|(col, cid)| match col {
                             RelationColumn::Single(Some(name)) if except.contains(&name) => None,
                             RelationColumn::Single(Some(name)) if is_shadowed(&name, cid) => {
@@ -1788,6 +1792,53 @@ mod test {
         FROM
           u
           INNER JOIN table_0 ON u.id = table_0.id
+        ");
+    }
+
+    /// A column that's listed ahead of the wildcard stays there, once.
+    #[test]
+    fn test_derived_column_before_wildcard() {
+        assert_snapshot!(compile(r#"
+        let x = (from t | derive {b = b ?? 0})
+        from x
+        select {b, this.*}
+        "#), @"
+        WITH
+        x AS (
+          SELECT
+            *,
+            COALESCE(b, 0) AS b
+          FROM
+            t
+        )
+        SELECT
+          b,
+          *
+        FROM
+          x
+        ");
+
+        assert_snapshot!(compile(r#"
+        prql target:sql.duckdb
+        let l = (from t | filter c > 0 | derive {c = a + 1} | select {c, this.*})
+        from l
+        select {n = c + 1, this.*}
+        "#), @"
+        WITH
+        l AS (
+          SELECT
+            a + 1 AS _expr_1,
+            *
+          FROM
+            t
+          WHERE
+            c > 0
+        )
+        SELECT
+          _expr_1 + 1 AS n,
+          *
+        FROM
+          l
         ");
     }
 

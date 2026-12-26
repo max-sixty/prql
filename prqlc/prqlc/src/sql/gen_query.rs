@@ -1359,6 +1359,33 @@ mod test {
           _expr_0
         ");
 
+        // the wildcard has no `c`, since it is listed ahead of it
+        assert_snapshot!(crate::tests::compile(r#"
+        prql target:sql.duckdb
+        from t
+        sort c
+        derive {c = a + 1}
+        sort {(a + b)}
+        select {c, this.*}
+        "#).unwrap(), @"
+        WITH
+        table_0 AS (
+          SELECT
+            a + 1 AS c,
+            c AS _expr_0,
+            * EXCLUDE (c),
+            a + b AS _expr_1
+          FROM
+            t
+        )
+        SELECT
+          * EXCLUDE (_expr_1)
+        FROM
+          table_0
+        ORDER BY
+          _expr_1
+        ");
+
         // `b` would be ambiguous in `SELECT b, * FROM table_0`
         assert_snapshot!(crate::tests::compile(r#"
         prql target:sql.postgres
