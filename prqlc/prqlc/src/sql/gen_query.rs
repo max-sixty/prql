@@ -1306,6 +1306,34 @@ mod test {
           _expr_0
         ");
 
+        // the CTE has no `c`, since it renames both
+        assert_snapshot!(crate::tests::compile(r#"
+        prql target:sql.duckdb
+        from t
+        sort c
+        derive {c = a + 1}
+        sort {(a + b)}
+        select {c, this.*}
+        "#).unwrap(), @"
+        WITH
+        table_0 AS (
+          SELECT
+            a + 1 AS _expr_1,
+            c AS _expr_0,
+            * EXCLUDE (c),
+            a + b AS _expr_2
+          FROM
+            t
+        )
+        SELECT
+          * EXCLUDE (_expr_2),
+          _expr_1 AS c
+        FROM
+          table_0
+        ORDER BY
+          _expr_2
+        ");
+
         // `b` would be ambiguous in `SELECT b, * FROM table_0`
         assert_snapshot!(crate::tests::compile(r#"
         prql target:sql.postgres

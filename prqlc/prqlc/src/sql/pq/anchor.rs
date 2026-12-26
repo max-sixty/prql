@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::iter::zip;
 use std::ops::Deref;
 
 use itertools::Itertools;
@@ -285,6 +286,7 @@ pub(super) fn anchor_split(
     let mut cid_redirects = HashMap::<CId, CId>::new();
     let mut new_columns = Vec::new();
     let mut used_new_names = HashSet::new();
+    let mut renamed_in_star = HashMap::new();
     let hidden_names = ctx.names_hidden_in_stars(cols_at_split);
     for old_cid in cols_at_split {
         let new_cid = ctx.cid.gen();
@@ -305,6 +307,9 @@ pub(super) fn anchor_split(
                 hidden_names.contains(new) && ctx.name_in_star(old_cid, cols_at_split).is_none();
             let is_used = used_new_names.contains(new) && !only_in_star(old_cid, ctx);
             if is_used || is_hidden {
+                if let Some(name) = ctx.name_in_star(old_cid, cols_at_split) {
+                    renamed_in_star.insert(name, *old_cid);
+                }
                 *new = ctx.col_name.gen();
                 ctx.column_names.insert(*old_cid, new.clone());
             }
@@ -327,6 +332,18 @@ pub(super) fn anchor_split(
         new_columns.push((col, new_cid));
         cid_redirects.insert(*old_cid, new_cid);
     }
+
+    // A column that's selected twice is renamed the second time. The relation still has one
+    // under its first name if that's in a `*`, unless that's another column, which has been
+    // renamed too.
+    let new_columns = zip(cols_at_split, new_columns)
+        .filter(|(old_cid, (col, new_cid))| {
+            let name = col.as_single().and_then(|name| name.as_ref());
+            cid_redirects[old_cid] == *new_cid
+                || (name.and_then(|name| renamed_in_star.get(name))).is_none_or(|c| c == *old_cid)
+        })
+        .map(|(_, new_column)| new_column)
+        .collect();
 
     let names_in_star = used_new_names.into_iter().chain(hidden_names).collect();
     ctx.names_in_star.insert(new_tid, names_in_star);
