@@ -1935,6 +1935,53 @@ mod test {
     }
 
     #[test]
+    fn test_shadowed_column_listed_twice() {
+        assert_snapshot!(compile(r#"
+        let l = (
+          from s"SELECT a, b FROM t"
+          derive {b = a + 3}
+          select {a, b, this.*}
+          derive {b = a - b}
+        )
+        let m = (from l | select {b, this.*})
+        from m
+        "#), @"
+        WITH
+        table_0 AS (
+          SELECT
+            a,
+            b
+          FROM
+            t
+        ),
+        l AS (
+          SELECT
+            a,
+            a + 3 AS _expr_0,
+            a - (a + 3) AS b
+          FROM
+            table_0
+        ),
+        m AS (
+          SELECT
+            b,
+            a,
+            _expr_0 AS _expr_1,
+            _expr_0 AS _expr_2
+          FROM
+            l
+        )
+        SELECT
+          b,
+          a,
+          _expr_1 AS _expr_3,
+          _expr_2 AS _expr_4
+        FROM
+          m
+        ");
+    }
+
+    #[test]
     fn test_append_column_listed_before_wildcard() {
         assert_snapshot!(compile(r#"
         from t
