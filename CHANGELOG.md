@@ -428,6 +428,12 @@
   (@prql-bot, #6481)
 - A transform after `append` no longer drops or reorders columns of only one of
   the relations. (@max-sixty, #6731)
+- A derived column that takes the name of one of the table's own, as in
+  `derive {total = total * 0}`, is the one a later step reads. It previously
+  read the original column in DuckDB and SQLite, and was ambiguous in Postgres.
+  (@max-sixty, #6727)
+- `append` works after a `sort` by a column that isn't selected. (@max-sixty,
+  #6737)
 
 **Documentation**:
 
