@@ -1,4 +1,7 @@
+use std::collections::HashMap;
+
 use crate::ir::decl::RootModule;
+use crate::pr::Ident;
 use crate::utils::IdGenerator;
 
 mod expr;
@@ -41,6 +44,9 @@ pub struct Resolver<'a> {
     /// first error aborts the whole resolve and drops the resolver.
     in_flight_tuple_aliases: Vec<Vec<String>>,
 
+    /// Columns of the tables that are s-strings, where the SQL lists them.
+    sql_columns: HashMap<Ident, Vec<String>>,
+
     pub id: IdGenerator<usize>,
 }
 
@@ -53,6 +59,7 @@ impl Resolver<'_> {
             in_func_call_name: false,
             in_pipeline_step: false,
             in_flight_tuple_aliases: Vec::new(),
+            sql_columns: HashMap::new(),
             id: IdGenerator::new(),
         }
     }
@@ -452,6 +459,7 @@ pub(super) mod test {
                 path: vec!["default_db".to_string()],
                 name: "employees".to_string(),
             },
+            leading: Vec::new(),
         };
 
         let mut top_lineage = Lineage::default();

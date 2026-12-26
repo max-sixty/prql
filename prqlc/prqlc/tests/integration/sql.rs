@@ -1726,7 +1726,7 @@ fn test_sorts_01() {
     FROM
       table_0
     ORDER BY
-      renamed
+      _expr_0
     ");
 }
 
@@ -1769,7 +1769,6 @@ fn test_sorts_02() {
 
 #[test]
 fn test_sorts_03() {
-    // TODO: this is invalid SQL: a._expr_0 does not exist
     assert_snapshot!((compile(r#"
     from a
     join b side:left (==col)
@@ -1788,7 +1787,7 @@ fn test_sorts_03() {
         a
         LEFT OUTER JOIN b ON a.col = b.col
       ORDER BY
-        a._expr_0
+        a.col
       LIMIT
         5
     )
@@ -1798,6 +1797,671 @@ fn test_sorts_03() {
       table_0
     ORDER BY
       _expr_0
+    ");
+}
+
+/// The columns that a relation is sorted by are referred to by the names they have in that
+/// relation, whatever the SELECT names them (#3129)
+#[test]
+fn test_sort_column_names() {
+    // the new `x` doesn't affect the order
+    assert_snapshot!(compile(r#"
+    from a
+    sort {-x}
+    derive x = 0 - id
+    "#).unwrap(), @"
+    SELECT
+      *,
+      0 - id AS x
+    FROM
+      a
+    ORDER BY
+      a.x DESC
+    ");
+
+    // `a.*` might contain an `id` as well, so `b.id` needs another name
+    assert_snapshot!(compile(r#"
+    from a
+    join b (==id)
+    sort {-b.id}
+    select !{b.id}
+    "#).unwrap(), @"
+    WITH
+    table_0 AS (
+      SELECT
+        a.*,
+        b.*,
+        b.id AS _expr_0
+      FROM
+        a
+        INNER JOIN b ON a.id = b.id
+    )
+    SELECT
+      *
+    FROM
+      table_0
+    ORDER BY
+      _expr_0 DESC
+    ");
+
+    assert_snapshot!(compile(r#"
+    from a
+    join b (==id)
+    derive d = b.y + 1
+    filter b.id > 1
+    "#).unwrap(), @"
+    WITH
+    table_0 AS (
+      SELECT
+        a.*,
+        b.id AS _expr_0,
+        b.*,
+        b.y + 1 AS d
+      FROM
+        a
+        INNER JOIN b ON a.id = b.id
+    )
+    SELECT
+      *
+    FROM
+      table_0
+    WHERE
+      _expr_0 > 1
+    ");
+
+    // `x` is only in the CTEs for the sake of the order
+    assert_snapshot!(compile(r#"
+    prql target:sql.duckdb
+
+    from a
+    sort {-x}
+    take 4
+    select !{x}
+    filter id > 1
+    "#).unwrap(), @"
+    WITH
+    table_1 AS (
+      SELECT
+        *
+      FROM
+        a
+      ORDER BY
+        x DESC
+      LIMIT
+        4
+    ),
+    table_0 AS (
+      SELECT
+        *
+      FROM
+        table_1
+    )
+    SELECT
+      * EXCLUDE (x)
+    FROM
+      table_0
+    WHERE
+      id > 1
+    ORDER BY
+      x DESC
+    ");
+}
+
+/// The order of a table variable refers to the instance of it that is selected from (#3129)
+#[test]
+fn test_sort_from_table_variable() {
+    assert_snapshot!(compile(r#"
+    let t = (from a | sort x | select {n = x, id})
+    from t
+    join b (==id)
+    select {n = t.id}
+    "#).unwrap(), @"
+    WITH
+    table_0 AS (
+      SELECT
+        x AS n,
+        id,
+        x
+      FROM
+        a
+    ),
+    t AS (
+      SELECT
+        n,
+        id,
+        x
+      FROM
+        table_0
+    )
+    SELECT
+      t.id AS n
+    FROM
+      t
+      INNER JOIN b ON t.id = b.id
+    ORDER BY
+      t.x
+    ");
+
+    // the order is by `a.x` and not by the new `x`
+    assert_snapshot!(compile(r#"
+    let t = (from a | sort x | select {id})
+    from t
+    derive x = 100 - id
+    filter x > 5
+    "#).unwrap(), @"
+    WITH
+    table_1 AS (
+      SELECT
+        id,
+        x
+      FROM
+        a
+    ),
+    t AS (
+      SELECT
+        id,
+        x
+      FROM
+        table_1
+    ),
+    table_0 AS (
+      SELECT
+        id,
+        100 - id AS x,
+        x AS _expr_0
+      FROM
+        t
+    )
+    SELECT
+      id,
+      x
+    FROM
+      table_0
+    WHERE
+      x > 5
+    ORDER BY
+      _expr_0
+    ");
+
+    assert_snapshot!(compile(r#"
+    let t = (from a | sort x)
+    from t
+    take 2
+    select {id, y = x}
+    select {id}
+    derive y = 100 - id
+    "#).unwrap(), @"
+    WITH
+    t AS (
+      SELECT
+        *
+      FROM
+        a
+    ),
+    table_0 AS (
+      SELECT
+        id,
+        x
+      FROM
+        t
+      ORDER BY
+        x
+      LIMIT
+        2
+    )
+    SELECT
+      id,
+      100 - id AS y
+    FROM
+      table_0
+    ORDER BY
+      x
+    ");
+}
+
+/// A column that `t` contains only for the sake of its order isn't selected from it (#4719)
+#[test]
+fn test_sort_hidden_column() {
+    assert_snapshot!(compile(r#"
+    prql target:sql.duckdb
+
+    let t = (from a | sort x | select !{x})
+    from b
+    join t (==id)
+    "#).unwrap(), @"
+    WITH
+    table_0 AS (
+      SELECT
+        *
+      FROM
+        a
+    ),
+    t AS (
+      SELECT
+        *
+      FROM
+        table_0
+    )
+    SELECT
+      b.*,
+      t.* EXCLUDE (x)
+    FROM
+      b
+      INNER JOIN t ON b.id = t.id
+    ");
+
+    assert_snapshot!(compile(r#"
+    prql target:sql.duckdb
+
+    let t = (from a | sort x | select !{x})
+    from t
+    append t
+    append (from t | take 1)
+    "#).unwrap(), @"
+    WITH
+    table_1 AS (
+      SELECT
+        *
+      FROM
+        a
+    ),
+    t AS (
+      SELECT
+        *
+      FROM
+        table_1
+    )
+    SELECT
+      * EXCLUDE (x)
+    FROM
+      t
+    UNION ALL
+    SELECT
+      * EXCLUDE (x)
+    FROM
+      t AS table_2
+    UNION ALL
+    SELECT
+      *
+    FROM
+      (
+        SELECT
+          * EXCLUDE (x)
+        FROM
+          t
+        ORDER BY
+          x
+        LIMIT
+          1
+      ) AS table_4
+    ");
+}
+
+/// A column can't be added to only one side of a set operation (#3129)
+#[test]
+fn test_sort_hidden_column_append() {
+    assert_snapshot!(compile(r#"
+    let t = (from a | sort x | select {id})
+    from t
+    append t
+    filter id > 1
+    "#).unwrap(), @"
+    WITH
+    table_1 AS (
+      SELECT
+        id,
+        x
+      FROM
+        a
+    ),
+    t AS (
+      SELECT
+        id,
+        x
+      FROM
+        table_1
+    ),
+    table_0 AS (
+      SELECT
+        id
+      FROM
+        t
+      UNION ALL
+      SELECT
+        id
+      FROM
+        t AS table_2
+    )
+    SELECT
+      id
+    FROM
+      table_0
+    WHERE
+      id > 1
+    ");
+}
+
+/// Neither side of a set operation can have a column just for sorting
+#[test]
+fn test_sort_hidden_column_remove() {
+    assert_snapshot!(compile(r#"
+    from t
+    sort a
+    select {b}
+    remove (from u | sort a | select {b})
+    "#).unwrap(), @"
+    WITH
+    table_1 AS (
+      SELECT
+        b,
+        a
+      FROM
+        u
+    ),
+    table_0 AS (
+      SELECT
+        b,
+        a
+      FROM
+        table_1
+    )
+    SELECT
+      b
+    FROM
+      t
+    EXCEPT
+      ALL
+    SELECT
+      b
+    FROM
+      table_0
+    ");
+
+    assert_snapshot!(compile(r#"
+    from t
+    sort a
+    select {b}
+    intersect (from u | sort a | select {b})
+    "#).unwrap(), @"
+    WITH
+    table_1 AS (
+      SELECT
+        b,
+        a
+      FROM
+        u
+    ),
+    table_0 AS (
+      SELECT
+        b,
+        a
+      FROM
+        table_1
+    )
+    SELECT
+      b
+    FROM
+      t
+    INTERSECT ALL
+    SELECT
+      b
+    FROM
+      table_0
+    ");
+
+    // the top relation has `b`, so it must keep it
+    assert_snapshot!(compile(r#"
+    from t
+    select {a, b}
+    sort b
+    take 2
+    remove (from u | select {a, b})
+    select {a}
+    "#).unwrap(), @"
+    WITH
+    table_0 AS (
+      SELECT
+        a,
+        b
+      FROM
+        u
+    ),
+    table_1 AS (
+      SELECT
+        *
+      FROM
+        (
+          SELECT
+            a,
+            b
+          FROM
+            t
+          ORDER BY
+            b
+          LIMIT
+            2
+        ) AS table_2
+      EXCEPT
+        ALL
+      SELECT
+        *
+      FROM
+        table_0
+    )
+    SELECT
+      a
+    FROM
+      table_1
+    ORDER BY
+      b
+    ");
+}
+
+/// A `take` needs the columns it's sorted by, even if nothing after it does
+#[test]
+fn test_sort_take_before_group() {
+    assert_snapshot!(compile(r#"
+    from a
+    derive x = y * -1
+    filter z > 3
+    derive z = z * 2
+    sort x
+    take 5
+    group z (aggregate {n = sum w})
+    "#).unwrap(), @"
+    WITH
+    table_1 AS (
+      SELECT
+        w,
+        y * -1 AS _expr_0,
+        z
+      FROM
+        a
+    ),
+    table_0 AS (
+      SELECT
+        z * 2 AS z,
+        w
+      FROM
+        table_1
+      WHERE
+        z > 3
+      ORDER BY
+        _expr_0
+      LIMIT
+        5
+    )
+    SELECT
+      z,
+      COALESCE(SUM(w), 0) AS n
+    FROM
+      table_0
+    GROUP BY
+      z
+    ");
+}
+
+/// The second `take` sorts what the first one kept
+#[test]
+fn test_sort_two_takes_before_group() {
+    assert_snapshot!(compile(r#"
+    from a
+    sort x
+    take 5
+    sort {-y}
+    take 3
+    group y (aggregate {n = sum w})
+    "#).unwrap(), @"
+    WITH
+    table_1 AS (
+      SELECT
+        y,
+        w
+      FROM
+        a
+      ORDER BY
+        x
+      LIMIT
+        5
+    ),
+    table_0 AS (
+      SELECT
+        y,
+        w
+      FROM
+        table_1
+      ORDER BY
+        y DESC
+      LIMIT
+        3
+    )
+    SELECT
+      y,
+      COALESCE(SUM(w), 0) AS n
+    FROM
+      table_0
+    GROUP BY
+      y
+    ");
+}
+
+/// A constant doesn't affect the order, and a number would be read as the position of a
+/// column
+#[test]
+fn test_sort_unselected_constant() {
+    assert_snapshot!(compile(r#"
+    from a
+    derive x = 1
+    sort {x, y}
+    take 5
+    group z (aggregate {n = sum w})
+    "#).unwrap(), @"
+    WITH
+    table_0 AS (
+      SELECT
+        z,
+        w
+      FROM
+        a
+      ORDER BY
+        y
+      LIMIT
+        5
+    )
+    SELECT
+      z,
+      COALESCE(SUM(w), 0) AS n
+    FROM
+      table_0
+    GROUP BY
+      z
+    ");
+}
+
+/// `nan` and `inf` parse as numbers, but are names of columns
+#[test]
+fn test_sort_column_named_like_float() {
+    assert_snapshot!(compile(r#"
+    from t
+    sort {nan, -inf, infinity, b}
+    "#).unwrap(), @"
+    SELECT
+      *
+    FROM
+      t
+    ORDER BY
+      nan,
+      inf DESC,
+      infinity,
+      b
+    ");
+
+    // these are numbers, which would be read as the position of a column
+    assert_snapshot!(compile(r#"
+    from t
+    derive {x = -2.5, y = s"1e3"}
+    sort {x, y, b}
+    take 5
+    group c (aggregate {n = sum d})
+    "#).unwrap(), @"
+    WITH
+    table_0 AS (
+      SELECT
+        c,
+        d
+      FROM
+        t
+      ORDER BY
+        b
+      LIMIT
+        5
+    )
+    SELECT
+      c,
+      COALESCE(SUM(d), 0) AS n
+    FROM
+      table_0
+    GROUP BY
+      c
+    ");
+}
+
+#[test]
+fn test_sort_distinct_on() {
+    // `y` isn't selected, so the order can't refer to it by an alias
+    assert_snapshot!(compile(r#"
+    prql target:sql.postgres
+
+    from b
+    select {z, y = x + 1}
+    group {z} (sort {y} | take 1)
+    select {z}
+    "#).unwrap(), @"
+    SELECT DISTINCT
+      ON (z) z
+    FROM
+      b
+    ORDER BY
+      z,
+      x + 1
+    ");
+
+    // DISTINCT ON and ORDER BY both refer to the `x` of `a`
+    assert_snapshot!(compile(r#"
+    prql target:sql.postgres
+
+    from a
+    derive x = 1
+    group a.x (sort y | take 1)
+    "#).unwrap(), @"
+    SELECT DISTINCT
+      ON (a.x) *,
+      1 AS x
+    FROM
+      a
+    ORDER BY
+      a.x,
+      y
     ");
 }
 
@@ -4028,7 +4692,7 @@ fn test_prql_to_sql_table() {
       newest_employees
       INNER JOIN average_salaries ON newest_employees.country = average_salaries.country
     ORDER BY
-      employees.tenure
+      newest_employees.tenure
     "
     );
 }
@@ -7792,6 +8456,190 @@ fn test_append_then_select() {
 }
 
 #[test]
+fn test_append_after_sort_by_unselected_column() {
+    // Sorting by a column must not add it to only one of the relations.
+    assert_snapshot!(compile(r###"
+    from tb1
+    sort c1
+    take 2
+    select {c2}
+    append (from tb2 | select {d1})
+    filter c2 > 0
+    "###).unwrap(), @"
+    WITH
+    table_1 AS (
+      SELECT
+        *
+      FROM
+        (
+          SELECT
+            c2
+          FROM
+            tb1
+          ORDER BY
+            c1
+          LIMIT
+            2
+        ) AS table_3
+      UNION ALL
+      SELECT
+        d1
+      FROM
+        tb2
+    )
+    SELECT
+      c2
+    FROM
+      table_1
+    WHERE
+      c2 > 0
+    ");
+
+    // An expression that isn't selected has no name to sort by, and as a
+    // literal it would be read as the position of a column.
+    assert_snapshot!(compile(r###"
+    from tb1
+    derive {x = 1, y = c1 + 1}
+    sort {x, -y}
+    take 2
+    select {c2}
+    append (from tb2 | select {d1})
+    "###).unwrap(), @"
+    SELECT
+      *
+    FROM
+      (
+        SELECT
+          c2
+        FROM
+          tb1
+        ORDER BY
+          c1 + 1 DESC
+        LIMIT
+          2
+      ) AS table_2
+    UNION ALL
+    SELECT
+      d1
+    FROM
+      tb2
+    ");
+}
+
+#[test]
+fn test_append_after_sort_then_select() {
+    // The last `select` uses one of the columns, but the relations still need both.
+    assert_snapshot!(compile(r###"
+    from tb1
+    sort id
+    select {a, b}
+    append (from tb2 | select {c, d})
+    select {a}
+    "###).unwrap(), @"
+    WITH
+    table_1 AS (
+      SELECT
+        a,
+        b
+      FROM
+        tb1
+      UNION ALL
+      SELECT
+        c,
+        d
+      FROM
+        tb2
+    )
+    SELECT
+      a
+    FROM
+      table_1
+    ");
+
+    assert_snapshot!(compile(r###"
+    from tb1
+    sort {a + b}
+    take 5
+    select {a, b}
+    append (from tb2 | select {c, d})
+    select {a}
+    "###).unwrap(), @"
+    WITH
+    table_1 AS (
+      SELECT
+        *
+      FROM
+        (
+          SELECT
+            a,
+            b
+          FROM
+            tb1
+          ORDER BY
+            a + b
+          LIMIT
+            5
+        ) AS table_3
+      UNION ALL
+      SELECT
+        c,
+        d
+      FROM
+        tb2
+    )
+    SELECT
+      a
+    FROM
+      table_1
+    ");
+}
+
+#[test]
+fn test_append_then_rename_param() {
+    // `x` is renamed after the set operation, which still has all columns of `d` in order.
+    assert_snapshot!(compile(r###"
+    let top = func col rel<relation> -> (
+      rel
+      sort {-col}
+      take 3
+      append d2
+      select {t, v = col}
+    )
+    from d
+    top x
+    "###).unwrap(), @"
+    WITH
+    table_0 AS (
+      SELECT
+        *
+      FROM
+        (
+          SELECT
+            *
+          FROM
+            d
+          ORDER BY
+            x DESC
+          LIMIT
+            3
+        ) AS table_1
+      UNION ALL
+      SELECT
+        *
+      FROM
+        d2
+    )
+    SELECT
+      t,
+      x AS v
+    FROM
+      table_0
+    ORDER BY
+      x DESC
+    ");
+}
+
+#[test]
 fn test_append_select_repeated_column() {
     // `c1` is redundant in a result, but not in a relation that is appended to
     assert_snapshot!(compile(r###"
@@ -7802,8 +8650,8 @@ fn test_append_select_repeated_column() {
     WITH
     table_1 AS (
       SELECT
-        c1 AS _expr_1,
         c1,
+        c1 AS _expr_1,
         c2
       FROM
         tb1

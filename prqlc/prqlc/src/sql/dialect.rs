@@ -227,6 +227,13 @@ pub(super) trait DialectHandler: Any + Debug {
         false
     }
 
+    /// The `LIMIT` to emit alongside an `OFFSET` that has no upper bound, for
+    /// dialects whose grammar allows `OFFSET` only after a `LIMIT`. `None`
+    /// where a bare `OFFSET` is valid.
+    fn unbounded_limit(&self) -> Option<i64> {
+        None
+    }
+
     fn ident_quote(&self) -> char {
         '"'
     }
@@ -532,6 +539,12 @@ impl DialectHandler for SQLiteDialect {
     fn stars_in_group(&self) -> bool {
         false
     }
+
+    /// SQLite's grammar allows `OFFSET` only after a `LIMIT`:
+    /// <https://www.sqlite.org/lang_select.html#the_limit_clause>
+    fn unbounded_limit(&self) -> Option<i64> {
+        Some(i64::MAX)
+    }
 }
 
 impl DialectHandler for MsSqlDialect {
@@ -635,6 +648,12 @@ impl DialectHandler for MySqlDialect {
             Item::Space(spaces) => spaces.to_string(),
             item => return Err(unsupported_format_specifier(&item, "MySQL")),
         })
+    }
+
+    /// MySQL accepts `OFFSET` only after a `LIMIT`, and its manual suggests a
+    /// large number as the limit: <https://dev.mysql.com/doc/refman/8.4/en/select.html>
+    fn unbounded_limit(&self) -> Option<i64> {
+        Some(i64::MAX)
     }
 }
 
@@ -743,6 +762,12 @@ impl DialectHandler for BigQueryDialect {
             item => return Err(unsupported_format_specifier(&item, "BigQuery")),
         })
     }
+
+    /// `LIMIT count [ OFFSET skip_rows ]`, with a non-negative `count`:
+    /// <https://cloud.google.com/bigquery/docs/reference/standard-sql/query-syntax#limit_and_offset_clause>
+    fn unbounded_limit(&self) -> Option<i64> {
+        Some(i64::MAX)
+    }
 }
 
 impl DialectHandler for SnowflakeDialect {
@@ -772,6 +797,12 @@ impl DialectHandler for SnowflakeDialect {
         // https://docs.snowflake.com/en/sql-reference/functions/row_number
         // ROW_NUMBER() requires ORDER BY in window specification
         true
+    }
+
+    /// `LIMIT <count> [ OFFSET <start> ]`:
+    /// <https://docs.snowflake.com/en/sql-reference/constructs/limit>
+    fn unbounded_limit(&self) -> Option<i64> {
+        Some(i64::MAX)
     }
 }
 
