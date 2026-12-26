@@ -211,6 +211,10 @@ struct Lowerer {
     /// mapping from [Ident] of [crate::pr::TableDef] into [TId]s
     table_mapping: HashMap<Ident, TId>,
 
+    /// Columns of inputs that relations don't have, since another column of theirs took
+    /// the name.
+    replaced: HashSet<CId>,
+
     // current window for any new column defs
     window: Option<rq::Window>,
 
@@ -242,6 +246,7 @@ impl Lowerer {
 
             node_mapping: HashMap::new(),
             table_mapping: HashMap::new(),
+            replaced: HashSet::new(),
 
             window: None,
             pipeline: Vec::new(),
@@ -743,6 +748,9 @@ impl Lowerer {
         // columns that have taken the place of a wildcard
         let mut expanded = HashSet::new();
 
+        // columns of a wildcard whose place another column has taken
+        let mut replaced = Vec::new();
+
         // normal columns
         for col in &lineage.columns {
             match col {
@@ -790,7 +798,8 @@ impl Lowerer {
                     };
                     let input_cols = (input_cols.iter())
                         .sorted_by_key(|(_, (_, position))| *position)
-                        .map(|(col, (cid, _))| (col.clone(), *cid));
+                        .map(|(col, (cid, _))| (col.clone(), *cid))
+                        .filter(|(_, cid)| !self.replaced.contains(cid));
 
                     if input_cols.clone().any(|(col, _)| col.is_wildcard()) {
                         columns.extend(input_cols.filter_map(|(col, cid)| match col {
@@ -803,7 +812,19 @@ impl Lowerer {
                         continue;
                     }
 
-                    for col in expand_wildcard(&lineage, input, except, input_cols, is_shadowed) {
+                    // SQL has no name for a column whose name another one has taken, except
+                    // beside a join, where it's qualified
+                    let (shadowed, input_cols): (Vec<_>, Vec<_>) =
+                        input_cols.partition(|(col, cid)| {
+                            let name = col.as_single().and_then(|name| name.as_ref());
+                            lineage.inputs.len() == 1
+                                && name.is_some_and(|name| {
+                                    is_shadowed(name, *cid) && !is_listed(&lineage, input, name)
+                                })
+                        });
+                    replaced.extend(shadowed.into_iter().map(|(_, cid)| cid));
+
+                    for col in expand_wildcard(&lineage, input, except, input_cols) {
                         // a column that has been listed stays there
                         if !columns.iter().any(|(_, cid)| *cid == col.1) {
                             expanded.insert(col.clone());
@@ -813,6 +834,8 @@ impl Lowerer {
                 }
             }
         }
+
+        self.replaced.extend(replaced);
 
         let (cols, cids) = columns.into_iter().unzip();
 
@@ -1211,6 +1234,14 @@ fn instance_positions(columns: &[RelationColumn]) -> Vec<usize> {
         .collect()
 }
 
+/// True iff the frame has the column `name` of `input` beside the wildcard.
+fn is_listed(frame: &Lineage, input: &LineageInput, name: &String) -> bool {
+    (frame.columns.iter()).any(|col| {
+        matches!(col, LineageColumn::Single { target_id, target_name: Some(target_name), .. }
+            if *target_id == input.id && target_name == name)
+    })
+}
+
 /// The columns that the wildcard of `input` stands for, given all columns of it.
 ///
 /// They have the order of the input, except for those that have been listed ahead of
@@ -1220,8 +1251,7 @@ fn expand_wildcard(
     frame: &Lineage,
     input: &LineageInput,
     except: &HashSet<String>,
-    input_cols: impl Iterator<Item = (RelationColumn, CId)>,
-    is_shadowed: impl Fn(&String, CId) -> bool,
+    input_cols: Vec<(RelationColumn, CId)>,
 ) -> Vec<(RelationColumn, CId)> {
     let mut known = HashMap::new();
     let mut derived = HashSet::new();
@@ -1247,7 +1277,7 @@ fn expand_wildcard(
         }
     }
 
-    input_cols
+    (input_cols.into_iter())
         .filter_map(|(col, cid)| {
             let Some(name) = col.as_single().cloned().flatten() else {
                 return Some((None, (col, cid)));
@@ -1255,9 +1285,6 @@ fn expand_wildcard(
             let new_name = match known.get(&name) {
                 Some(new_name) => new_name.clone(),
                 None if except.contains(&name) => return None,
-                // SQL has no name for a column whose name another one has taken, except
-                // beside a join, where it's qualified
-                None if frame.inputs.len() == 1 && is_shadowed(&name, cid) => return None,
                 None => Some(name.clone()),
             };
             let leading = input.leading.iter().position(|l| *l == name);
@@ -1761,6 +1788,45 @@ mod test {
         FROM
           u
           INNER JOIN table_0 ON u.id = table_0.id
+        ");
+    }
+
+    /// The joined relation doesn't have the column that `a` replaces.
+    #[test]
+    fn test_join_relation_with_shadowed_column() {
+        assert_snapshot!(compile(r#"
+        from t
+        aggregate {n = count this}
+        join j = (from s"SELECT a, c FROM t" | derive {a = a * 3}) (this.n == that.a)
+        "#), @"
+        WITH
+        table_2 AS (
+          SELECT
+            COUNT(*) AS n
+          FROM
+            t
+        ),
+        table_1 AS (
+          SELECT
+            a,
+            c
+          FROM
+            t
+        ),
+        table_0 AS (
+          SELECT
+            c,
+            a * 3 AS a
+          FROM
+            table_1
+        )
+        SELECT
+          table_2.n,
+          table_0.c,
+          table_0.a
+        FROM
+          table_2
+          INNER JOIN table_0 ON table_2.n = table_0.a
         ");
     }
 
