@@ -1842,6 +1842,78 @@ mod test {
         ");
     }
 
+    /// Two columns of `l` have the name `id`.
+    #[test]
+    fn test_exclude_shadowed_columns() {
+        assert_snapshot!(compile(r#"
+        prql target:sql.duckdb
+        let l = (from t | sort {(id * -1), d} | derive {id = d * 2, d = id + 1})
+        from l
+        select !{d, id}
+        "#), @"
+        WITH
+        table_0 AS (
+          SELECT
+            *,
+            d * 2 AS _expr_3,
+            d * 2 + 1 AS _expr_2,
+            id * -1 AS _expr_4
+          FROM
+            t
+        ),
+        l AS (
+          SELECT
+            *
+          FROM
+            table_0
+        )
+        SELECT
+          * EXCLUDE (id, _expr_2, _expr_4)
+        FROM
+          l
+        ORDER BY
+          _expr_4,
+          d
+        ");
+    }
+
+    /// The original `d` is still there to sort by.
+    #[test]
+    fn test_exclude_column_that_shadows_sort_column() {
+        assert_snapshot!(compile(r#"
+        prql target:sql.duckdb
+        let l = (from t | sort {d} | derive {d = id + 1})
+        from l
+        select !{d}
+        derive {x = a}
+        filter x > 1
+        "#), @"
+        WITH
+        l AS (
+          SELECT
+            *,
+            id + 1 AS _expr_1
+          FROM
+            t
+        ),
+        table_0 AS (
+          SELECT
+            * EXCLUDE (_expr_1),
+            a AS x
+          FROM
+            l
+        )
+        SELECT
+          *
+        FROM
+          table_0
+        WHERE
+          x > 1
+        ORDER BY
+          d
+        ");
+    }
+
     /// The joined relation doesn't have the column that `a` replaces.
     #[test]
     fn test_join_relation_with_shadowed_column() {

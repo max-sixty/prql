@@ -296,5 +296,6 @@ fn as_col_names<'a>(cids: &'a HashSet<CId>, ctx: &'a AnchorContext) -> Vec<&'a s
                 .map(|n| n.as_str())
                 .unwrap_or("<unnamed>")
         })
+        .unique()
         .collect_vec()
 }
