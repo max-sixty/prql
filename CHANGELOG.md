@@ -440,6 +440,8 @@
   (@max-sixty, #6727)
 - `sort` orders by the intended column when a later step renames it or reuses
   its name, or when the order comes from a `let` table. (@max-sixty, #6733)
+- `append`, `remove` and `intersect` work after a `sort` by a column that isn't
+  selected. (@max-sixty, #6727)
 
 **Documentation**:
 
