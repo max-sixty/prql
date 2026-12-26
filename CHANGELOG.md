@@ -36,6 +36,14 @@
 
 **Fixes**:
 
+- `take` with no upper bound compiles to `LIMIT 9223372036854775807 OFFSET n` on
+  the `sql.sqlite`, `sql.mysql`, `sql.bigquery` and `sql.snowflake` targets,
+  which reject an `OFFSET` without a `LIMIT`. (@prql-bot, #6746)
+- `select !{…}` and `this.*` emit columns in their input order. A computed
+  column placed between a relation's columns previously moved after them
+  (`select {x, k = 1, y} | select !{x}` gave `y, k`), and after a `join` the
+  columns of one input could move ahead of other columns, in an order that
+  varied between compiles. (@prql-bot, #6744)
 - A `*` next to other columns is qualified with its table on the `sql.oracle`
   target, as Oracle requires (`SELECT "t".*, ...`). (@calin2k, #6456)
 - f-strings compile to `||` rather than a variadic `CONCAT` on the `sql.oracle`
@@ -427,13 +435,16 @@
   `1.0 / 2` as `1 / 2`, turning a float division into an integer division.
   (@prql-bot, #6481)
 - A transform after `append` no longer drops or reorders columns of only one of
-  the relations. (@max-sixty, #6731)
+  the relations, and a query from an s-string lists its columns in the order of
+  the SQL. (@max-sixty, #6731)
 - A derived column that takes the name of one of the table's own, as in
   `derive {total = total * 0}`, is the one a later step reads. It previously
   read the original column in DuckDB and SQLite, and was ambiguous in Postgres.
   (@max-sixty, #6727)
-- `append` works after a `sort` by a column that isn't selected. (@max-sixty,
-  #6737)
+- `sort` orders by the intended column when a later step renames it or reuses
+  its name, or when the order comes from a `let` table. (@max-sixty, #6733)
+- `append`, `remove` and `intersect` work after a `sort` by a column that isn't
+  selected. (@max-sixty, #6727)
 
 **Documentation**:
 

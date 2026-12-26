@@ -83,6 +83,10 @@ pub(super) fn split_off_back(
 
     let mut inputs_avail = HashSet::new();
 
+    // Both sides of a set operation have the same columns, so what precedes it can't
+    // add one to the SELECT.
+    let mut set_operation_columns: Option<Vec<CId>> = None;
+
     // iterate backwards
     let mut curr_pipeline_rev = Vec::new();
     'pipeline: while let Some(transform) = pipeline.pop() {
@@ -111,7 +115,10 @@ pub(super) fn split_off_back(
         }
 
         // anchor and record all requirements
-        let required = get_requirements(&transform, &following_transforms, &inputs_required);
+        let mut required = get_requirements(&transform, &following_transforms, &inputs_required);
+        if let Some(columns) = &set_operation_columns {
+            required = required.select_only(columns);
+        }
         log::debug!(".. transform {} requires {required:?}", transform.as_str(),);
         inputs_required = inputs_required.append(required.clone());
 
@@ -148,6 +155,10 @@ pub(super) fn split_off_back(
                 }
             }
             _ => (),
+        }
+
+        if transform.is_set_operation() {
+            set_operation_columns = Some(ctx.determine_select_columns(&pipeline));
         }
 
         // push into current pipeline
@@ -528,6 +539,14 @@ impl Requirements {
         self
     }
 
+    /// Selects no other columns than these.
+    pub fn select_only(mut self, columns: &[CId]) -> Self {
+        for r in &mut self.0 {
+            r.selected &= columns.contains(&r.col);
+        }
+        self
+    }
+
     pub fn is_required(&self, id: &CId) -> bool {
         self.0.iter().any(|r| &r.col == id)
     }
@@ -595,12 +614,7 @@ pub(super) fn get_requirements(
             Requirements::from_cids(sorts.iter().map(|s| &s.column))
                 // we only use selected columns in ORDER BY, so the columns can have high complexity
                 .allow_up_to(Complexity::Aggregation)
-                // ... unless a set operation follows, whose columns are fixed
-                .should_select(
-                    !["Union", "Except", "Intersect"]
-                        .iter()
-                        .any(|t| following.contains(*t)),
-                )
+                .should_select(true)
         }
 
         SqlTransform::Sort(sorts) if !following.contains("Aggregate") => {
