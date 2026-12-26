@@ -4,6 +4,36 @@ expression: "from invoices\nselect { customer_id, invoice_id, billing_country }\
 input_file: prqlc/prqlc/tests/integration/queries/append_select_multiple_with_null.prql
 ---
 --- generic
++++ clickhouse
+@@ -12,23 +12,23 @@
+         invoices
+       LIMIT
+         5
+     ) AS table_5
+   UNION ALL
+   SELECT
+     *
+   FROM
+     (
+       SELECT
+-        employee_id AS _expr_0,
+-        employee_id,
+-        country
++        employees.employee_id AS _expr_0,
++        employees.employee_id,
++        employees.country
+       FROM
+         employees
+       LIMIT
+         5
+     ) AS table_6
+   UNION ALL
+   SELECT
+     *
+   FROM
+     (
+
+--- generic
 +++ postgres
 @@ -1,49 +1,40 @@
  WITH
