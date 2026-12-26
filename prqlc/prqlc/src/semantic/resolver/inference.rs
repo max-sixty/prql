@@ -56,10 +56,9 @@ impl Resolver<'_> {
                 // When several sources have wildcards, the column could come
                 // from any of them. The CTE selects all of their columns, so
                 // charging it to the first one still produces valid SQL and
-                // the database resolves the name (#4723). But an s-string that
-                // lists the column already has it, and then nothing says that
-                // the first one does.
-                if !others.iter().any(|t| self.lists_column(t, col_name)) {
+                // the database resolves the name (#4723). But if another one is
+                // known to have the column, nothing says that the first one does.
+                if !others.iter().any(|t| self.has_column(t, col_name)) {
                     self.infer_table_column(source, col_name)?;
                 }
             }
@@ -68,21 +67,29 @@ impl Resolver<'_> {
         Ok(())
     }
 
-    /// Whether a column comes from an s-string that lists it.
-    fn lists_column(&self, table_ident: &Ident, col_name: &str) -> bool {
+    /// Whether a table is known to have a column: an s-string lists it, or the query
+    /// has referred to it before.
+    fn has_column(&self, table_ident: &Ident, col_name: &str) -> bool {
         if let Some(columns) = self.sql_columns.get(table_ident) {
             return columns.iter().any(|c| c == col_name);
         }
         let table = self.root_mod.module.get(table_ident).unwrap();
-        let Some(TableExpr::RelationVar(expr)) = table.kind.as_table_decl().map(|t| &t.expr) else {
+        let Some(table) = table.kind.as_table_decl() else {
             return false;
+        };
+        let TableExpr::RelationVar(expr) = &table.expr else {
+            let columns = table.ty.as_ref().and_then(|t| t.as_relation());
+            return columns.is_some_and(|columns| {
+                (columns.iter())
+                    .any(|c| matches!(c, TyTupleField::Single(Some(n), _) if n == col_name))
+            });
         };
         let Some(frame) = &expr.lineage else {
             return false;
         };
         (frame.columns.iter())
             .filter_map(|c| frame.find_input(*c.as_all()?.0))
-            .any(|input| self.lists_column(&input.table, col_name))
+            .any(|input| self.has_column(&input.table, col_name))
     }
 
     /// Converts a identifier that points to a table declaration to lineage of that table.
