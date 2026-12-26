@@ -1320,7 +1320,6 @@ mod test {
     }
 
     #[test]
-<<<<<<< HEAD
     fn test_inherited_sort_column_is_still_selected() {
         // excluding the column that `s` is sorted by would lose it
         assert_snapshot!(crate::tests::compile(r#"
@@ -1341,7 +1340,10 @@ mod test {
           s
         ORDER BY
           a
-=======
+        ");
+    }
+
+    #[test]
     fn test_clickhouse_alias_shadows_column() {
         // a bare `a` in WHERE would be the new column
         assert_snapshot!(crate::tests::compile(r#"
@@ -1372,7 +1374,6 @@ mod test {
           sales.b
         FROM
           sales
->>>>>>> ae006913 (fix: qualify columns on sql.clickhouse, where aliases take precedence)
         ");
     }
 }
