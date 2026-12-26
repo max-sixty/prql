@@ -447,7 +447,7 @@ impl Resolver<'_> {
                         .into_iter()
                         .map(|(order, field)| (order, Some(name), field)),
                 ),
-                DeclKind::Column(target_id) => {
+                DeclKind::Column(target_id) if decl.order > 0 => {
                     let field = pl::Expr {
                         id: Some(id.gen()),
                         target_id: Some(*target_id),

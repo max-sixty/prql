@@ -1,4 +1,5 @@
 use crate::ir::decl::RootModule;
+use crate::pr::Ident;
 use crate::utils::IdGenerator;
 
 mod expr;
@@ -29,17 +30,9 @@ pub struct Resolver<'a> {
     /// that call alone and not to its arguments.
     in_pipeline_step: bool,
 
-    /// Aliases declared by the tuples currently being resolved, innermost last.
-    ///
-    /// Tuple fields are resolved one at a time and each alias is inserted into
-    /// the `this` frame so later fields can reference it (`{b = a + 1, c = b * 2}`).
-    /// A `this.*` in a later field must not pick those up — the wildcard means the
-    /// columns of the relation entering the transform, not the ones this tuple is
-    /// in the middle of defining.
-    ///
-    /// A field that fails to resolve leaves its entry on the stack, since the
-    /// first error aborts the whole resolve and drops the resolver.
-    in_flight_tuple_aliases: Vec<Vec<String>>,
+    /// Names and ids of the keys of the enclosing `group`s, innermost last. They
+    /// aren't columns of the partition, but its pipeline can refer to them.
+    group_keys: Vec<(Ident, usize)>,
 
     pub id: IdGenerator<usize>,
 }
@@ -52,7 +45,7 @@ impl Resolver<'_> {
             default_namespace: None,
             in_func_call_name: false,
             in_pipeline_step: false,
-            in_flight_tuple_aliases: Vec::new(),
+            group_keys: Vec::new(),
             id: IdGenerator::new(),
         }
     }

@@ -18,12 +18,12 @@ frames:
     - !Single
       name:
       - total
-      target_id: 61
+      target_id: 60
       target_name: null
     - !Single
       name:
       - last_val
-      target_id: 63
+      target_id: 62
       target_name: null
     inputs:
     - id: 16
@@ -51,12 +51,12 @@ frames:
     - !Single
       name:
       - total
-      target_id: 61
+      target_id: 60
       target_name: null
     - !Single
       name:
       - last_val
-      target_id: 63
+      target_id: 62
       target_name: null
     inputs:
     - id: 16
@@ -84,12 +84,12 @@ frames:
     - !Single
       name:
       - total
-      target_id: 61
+      target_id: 60
       target_name: null
     - !Single
       name:
       - last_val
-      target_id: 63
+      target_id: 62
       target_name: null
     inputs:
     - id: 16
@@ -103,28 +103,28 @@ frames:
       name:
       - tracks
       - track_id
-      target_id: 77
+      target_id: 76
       target_name: null
     - !Single
       name:
       - tracks
       - genre_id
-      target_id: 78
+      target_id: 77
       target_name: null
     - !Single
       name:
       - num
-      target_id: 79
+      target_id: 78
       target_name: null
     - !Single
       name:
       - total
-      target_id: 80
+      target_id: 79
       target_name: null
     - !Single
       name:
       - last_val
-      target_id: 81
+      target_id: 80
       target_name: null
     inputs:
     - id: 16
@@ -138,28 +138,28 @@ frames:
       name:
       - tracks
       - track_id
-      target_id: 77
+      target_id: 76
       target_name: null
     - !Single
       name:
       - tracks
       - genre_id
-      target_id: 78
+      target_id: 77
       target_name: null
     - !Single
       name:
       - num
-      target_id: 79
+      target_id: 78
       target_name: null
     - !Single
       name:
       - total
-      target_id: 80
+      target_id: 79
       target_name: null
     - !Single
       name:
       - last_val
-      target_id: 81
+      target_id: 80
       target_name: null
     inputs:
     - id: 16
@@ -174,7 +174,7 @@ nodes:
   ident: !Ident
   - default_db
   - tracks
-  parent: 67
+  parent: 66
 - id: 17
   kind: Ident
   span: 1:62-70
@@ -205,26 +205,26 @@ nodes:
   alias: num
   targets:
   - 54
-  parent: 66
+  parent: 65
 - id: 54
   kind: Literal
-- id: 61
+- id: 60
   kind: RqOperator
   span: 1:143-153
   alias: total
   targets:
-  - 62
-  parent: 66
-- id: 62
+  - 61
+  parent: 65
+- id: 61
   kind: Literal
-- id: 63
+- id: 62
   kind: RqOperator
   span: 1:170-183
   alias: last_val
   targets:
-  - 65
-  parent: 66
-- id: 65
+  - 64
+  parent: 65
+- id: 64
   kind: Ident
   span: 1:175-183
   ident: !Ident
@@ -233,32 +233,32 @@ nodes:
   - track_id
   targets:
   - 16
-- id: 66
+- id: 65
   kind: Tuple
   span: 1:102-188
   children:
   - 53
-  - 61
-  - 63
-  parent: 67
-- id: 67
+  - 60
+  - 62
+  parent: 66
+- id: 66
   kind: 'TransformCall: Derive'
   span: 1:95-188
   children:
   - 16
-  - 66
-  parent: 69
-- id: 69
+  - 65
+  parent: 68
+- id: 68
   kind: 'TransformCall: Take'
   span: 1:191-198
   children:
-  - 67
-  - 70
-  parent: 76
-- id: 70
+  - 66
+  - 69
+  parent: 75
+- id: 69
   kind: Literal
-  parent: 69
-- id: 73
+  parent: 68
+- id: 72
   kind: Ident
   span: 1:207-215
   ident: !Ident
@@ -267,8 +267,8 @@ nodes:
   - genre_id
   targets:
   - 17
-  parent: 76
-- id: 74
+  parent: 75
+- id: 73
   kind: Ident
   span: 1:217-229
   ident: !Ident
@@ -277,16 +277,16 @@ nodes:
   - milliseconds
   targets:
   - 16
-  parent: 76
-- id: 76
+  parent: 75
+- id: 75
   kind: 'TransformCall: Sort'
   span: 1:201-230
   children:
-  - 69
+  - 68
+  - 72
   - 73
-  - 74
-  parent: 83
-- id: 77
+  parent: 82
+- id: 76
   kind: Ident
   span: 1:239-247
   ident: !Ident
@@ -295,8 +295,8 @@ nodes:
   - track_id
   targets:
   - 16
-  parent: 82
-- id: 78
+  parent: 81
+- id: 77
   kind: Ident
   span: 1:249-257
   ident: !Ident
@@ -305,8 +305,8 @@ nodes:
   - genre_id
   targets:
   - 17
-  parent: 82
-- id: 79
+  parent: 81
+- id: 78
   kind: Ident
   span: 1:259-262
   ident: !Ident
@@ -314,50 +314,50 @@ nodes:
   - num
   targets:
   - 53
-  parent: 82
-- id: 80
+  parent: 81
+- id: 79
   kind: Ident
   span: 1:264-269
   ident: !Ident
   - this
   - total
   targets:
-  - 61
-  parent: 82
-- id: 81
+  - 60
+  parent: 81
+- id: 80
   kind: Ident
   span: 1:271-279
   ident: !Ident
   - this
   - last_val
   targets:
-  - 63
-  parent: 82
-- id: 82
+  - 62
+  parent: 81
+- id: 81
   kind: Tuple
   span: 1:238-280
   children:
+  - 76
   - 77
   - 78
   - 79
   - 80
-  - 81
-  parent: 83
-- id: 83
+  parent: 82
+- id: 82
   kind: 'TransformCall: Select'
   span: 1:231-280
   children:
-  - 76
-  - 82
-  parent: 88
-- id: 84
+  - 75
+  - 81
+  parent: 87
+- id: 83
   kind: RqOperator
   span: 1:288-302
   targets:
+  - 85
   - 86
-  - 87
-  parent: 88
-- id: 86
+  parent: 87
+- id: 85
   kind: Ident
   span: 1:288-296
   ident: !Ident
@@ -365,16 +365,16 @@ nodes:
   - tracks
   - genre_id
   targets:
-  - 78
-- id: 87
+  - 77
+- id: 86
   kind: Literal
   span: 1:300-302
-- id: 88
+- id: 87
   kind: 'TransformCall: Filter'
   span: 1:281-302
   children:
+  - 82
   - 83
-  - 84
 ast:
   name: Project
   stmts:

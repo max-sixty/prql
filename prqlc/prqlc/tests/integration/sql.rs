@@ -7185,24 +7185,256 @@ fn test_this_is_not_a_relation() {
 }
 
 #[test]
-fn test_group_exclude() {
-    assert_snapshot!(compile(
-        r###"
-    from x
+fn test_group_key_in_pipeline() {
+    // https://github.com/PRQL/prql/issues/4263
+    assert_snapshot!(compile(r#"
+    from foo
+    derive c = a + 1
+    group {c} (aggregate {k = average c, col = average foo.c})
+    "#).unwrap(), @"
+    SELECT
+      a + 1 AS c,
+      AVG(a + 1) AS k,
+      AVG(c) AS col
+    FROM
+      foo
+    GROUP BY
+      a + 1
+    ");
+
+    // when the columns are known; the keys aren't part of `*`
+    assert_snapshot!(compile(r#"
+    from foo
     select {a, b}
-    group {a} (derive c = a + 1)
-        "###,
+    group {a} (select {this.*, c = a})
+    "#).unwrap(), @"
+    SELECT
+      a,
+      b,
+      a AS c
+    FROM
+      foo
+    ");
+
+    // after a transform that leaves none of the input's columns
+    assert_snapshot!(compile(r#"
+    from foo
+    select {a, b}
+    group {a} (
+      aggregate {n = sum b}
+      derive {m = foo.a + n}
+      filter a > 1
     )
-    .unwrap_err(), @"
+    "#).unwrap(), @"
+    WITH
+    table_1 AS (
+      SELECT
+        a,
+        COALESCE(SUM(b), 0) AS n
+      FROM
+        foo
+      GROUP BY
+        a
+    ),
+    table_0 AS (
+      SELECT
+        a,
+        n,
+        a + n AS m
+      FROM
+        table_1
+    )
+    SELECT
+      a,
+      n,
+      m
+    FROM
+      table_0
+    WHERE
+      a > 1
+    ");
+}
+
+#[test]
+fn test_group_key_owns_its_name() {
+    // whether or not the table is known to have a column of that name
+    assert_snapshot!(compile(r#"
+    let prior = (from orders | select {country})
+    from orders
+    group {country = ship_country} (aggregate {k = max country, col = max orders.country})
+    "#).unwrap(), @"
+    SELECT
+      ship_country AS country,
+      MAX(ship_country) AS k,
+      MAX(country) AS col
+    FROM
+      orders
+    GROUP BY
+      ship_country
+    ");
+    assert_snapshot!(compile(r#"
+    from foo
+    select {a, c}
+    group {c = a + 1} (aggregate {k = max c, col = max foo.c})
+    "#).unwrap(), @"
+    SELECT
+      a + 1 AS c,
+      MAX(a + 1) AS k,
+      MAX(c) AS col
+    FROM
+      foo
+    GROUP BY
+      a + 1
+    ");
+
+    // or shares the name with the key
+    assert_snapshot!(compile(r#"
+    from status
+    group {status = a} (aggregate {k = max status, col = max status.b})
+    "#).unwrap(), @"
+    SELECT
+      a AS status,
+      MAX(a) AS k,
+      MAX(b) AS col
+    FROM
+      status
+    GROUP BY
+      a
+    ");
+
+    // but doesn't hide a function
+    assert_snapshot!(compile(r#"
+    from foo
+    group {max = a} (aggregate {k = max this.max, col = max b})
+    "#).unwrap(), @"
+    SELECT
+      a AS max,
+      MAX(a) AS k,
+      MAX(b) AS col
+    FROM
+      foo
+    GROUP BY
+      a
+    ");
+
+    // a column that the pipeline defines takes the name over
+    assert_snapshot!(compile(r#"
+    from foo
+    group {k = a + 1} (
+      derive {k = b, x = k}
+      derive {y = k}
+      select {x, y}
+    )
+    "#).unwrap(), @"
+    SELECT
+      a + 1 AS k,
+      b AS x,
+      b AS y
+    FROM
+      foo
+    ");
+}
+
+#[test]
+fn test_group_key_of_joined_inputs() {
+    assert_snapshot!(compile(r#"
+    from foo
+    select {id, a}
+    join (from bar | select {id, b}) (==id)
+    group {foo.id, bar.id} (aggregate {x = max foo.id, y = max bar.id})
+    "#).unwrap(), @"
+    WITH
+    table_0 AS (
+      SELECT
+        id,
+        b
+      FROM
+        bar
+    )
+    SELECT
+      foo.id AS _expr_0,
+      table_0.id,
+      MAX(foo.id) AS x,
+      MAX(table_0.id) AS y
+    FROM
+      foo
+      INNER JOIN table_0 ON foo.id = table_0.id
+    GROUP BY
+      foo.id,
+      table_0.id
+    ");
+
+    // the key is a named column, and `bar.c` would be a guess
+    assert_snapshot!(compile(r#"
+    from foo
+    join bar (==id)
+    group {foo.c} (aggregate {max c})
+    "#).unwrap(), @"
+    SELECT
+      foo.c,
+      MAX(foo.c)
+    FROM
+      foo
+      INNER JOIN bar ON foo.id = bar.id
+    GROUP BY
+      foo.c
+    ");
+
+    // both are named columns
+    assert_snapshot!(compile(r#"
+    from foo
+    select {id, c}
+    join bar = (from b | select {id, c}) (==id)
+    group {foo.c} (aggregate {max c})
+    "#).unwrap_err(), @"
     Error:
-       ╭─[ :4:27 ]
+       ╭─[ :5:35 ]
        │
-     4 │     group {a} (derive c = a + 1)
-       │                           ┬
-       │                           ╰── Unknown name `a`
+     5 │     group {foo.c} (aggregate {max c})
+       │                                   ┬
+       │                                   ╰── Ambiguous name
        │
-       │ Help: available columns: x.b
+       │ Help: could be any of: bar.c, foo.c
+       │
+       │ Note: available columns: foo.c, foo.id, bar.id, bar.c
     ───╯
+    ");
+
+    // an input's name isn't a column once the pipeline has dropped the input
+    assert_snapshot!(compile(r#"
+    from a
+    join b (==id)
+    group {a.id} (select {b.*} | filter a > 1)
+    "#).unwrap(), @"
+    SELECT
+      a.id,
+      b.*
+    FROM
+      a
+      INNER JOIN b ON a.id = b.id
+    WHERE
+      b.a > 1
+    ");
+}
+
+#[test]
+fn test_group_key_not_in_appended_relation() {
+    assert_snapshot!(compile(r#"
+    from foo
+    group {a = b} (append (from bar | filter a > 1))
+    "#).unwrap(), @"
+    SELECT
+      b AS a,
+      *
+    FROM
+      foo
+    UNION ALL
+    SELECT
+      *
+    FROM
+      bar
+    WHERE
+      a > 1
     ");
 }
 

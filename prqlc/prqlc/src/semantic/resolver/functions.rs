@@ -253,12 +253,18 @@ impl Resolver<'_> {
 
                 // just fold the argument alone
                 if partial_application_position.is_none() {
+                    // only the piped relation can come from a group's partition
+                    let hidden_keys = match is_last {
+                        true => Vec::new(),
+                        false => std::mem::take(&mut self.group_keys),
+                    };
                     arg = self
                         .fold_and_type_check(arg, param, func_name)?
                         .unwrap_or_else(|a| {
                             partial_application_position = Some(index);
                             a
                         });
+                    self.group_keys.extend(hidden_keys);
                 }
                 log::debug!("resolved arg to {}", arg.kind.as_ref());
 
@@ -302,6 +308,7 @@ impl Resolver<'_> {
                     })?;
                     if is_last {
                         self.root_mod.module.insert_frame(frame, NS_THIS);
+                        self.root_mod.module.insert_group_keys(&self.group_keys);
                     } else {
                         self.root_mod.module.insert_frame(frame, NS_THAT);
                     }
@@ -319,21 +326,16 @@ impl Resolver<'_> {
                     // so they can be added to scope, before resolving subsequent elements.
 
                     let mut fields_new = Vec::with_capacity(fields.len());
-                    self.in_flight_tuple_aliases.push(Vec::new());
                     for field in fields {
                         let field = self.fold_within_namespace(field, param)?;
 
                         // add aliased columns into scope
                         if let Some(alias) = field.alias.clone() {
                             let id = field.id.unwrap();
-                            self.root_mod
-                                .module
-                                .insert_frame_col(NS_THIS, alias.clone(), id);
-                            self.in_flight_tuple_aliases.last_mut().unwrap().push(alias);
+                            self.root_mod.module.insert_frame_col(NS_THIS, alias, id);
                         }
                         fields_new.push(field);
                     }
-                    self.in_flight_tuple_aliases.pop();
 
                     // note that this tuple node has to be resolved itself
                     // (it's elements are already resolved and so their resolving

@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{hash_map::Entry, HashMap, HashSet};
 
 use super::{
     NS_DEFAULT_DB, NS_INFER, NS_INFER_MODULE, NS_MAIN, NS_PARAM, NS_QUERY_DEF, NS_SELF,
@@ -211,15 +211,10 @@ impl Module {
                     ) {
                         return HashSet::from([Ident::from_name(prefix)]);
                     }
-                    if only_columns {
+                    if only_columns || !inner.names.contains_key(NS_SELF) {
                         return HashSet::new();
                     }
-                    if inner.names.contains_key(NS_SELF) {
-                        return HashSet::from([Ident::from_path(vec![
-                            prefix,
-                            NS_SELF.to_string(),
-                        ])]);
-                    }
+                    return HashSet::from([Ident::from_path(vec![prefix, NS_SELF.to_string()])]);
                 }
 
                 return HashSet::from([Ident::from_name(prefix)]);
@@ -339,7 +334,7 @@ impl Module {
                         order: col_index + 1,
                         ..Default::default()
                     };
-                    insert_possibly_shadowing_col(ns, &name.name, decl);
+                    column_entry(ns, &name.name).insert_entry(decl);
                 }
                 _ => {}
             }
@@ -356,7 +351,31 @@ impl Module {
         let namespace = self.names.entry(namespace.to_string()).or_default();
         let namespace = namespace.kind.as_module_mut().unwrap();
 
-        insert_possibly_shadowing_col(namespace, &name, DeclKind::Column(id).into());
+        column_entry(namespace, &name).insert_entry(DeclKind::Column(id).into());
+    }
+
+    /// Makes the keys of the enclosing `group`s, innermost last, readable in the
+    /// `this` frame. A key gives way to the frame's own column of the same name
+    /// and input.
+    pub(super) fn insert_group_keys(&mut self, keys: &[(Ident, usize)]) {
+        let this = self.names.entry(NS_THIS.to_string()).or_default();
+        let this = this.kind.as_module_mut().unwrap();
+
+        for (name, id) in keys.iter().rev() {
+            let mut namespace = &mut *this;
+            if let Some(input) = name.path.first() {
+                // the frame might not have any other columns of the input
+                let entry = (this.names.entry(input.clone())).or_insert_with(|| {
+                    this.redirects.push(Ident::from_name(input));
+                    Decl::default()
+                });
+                let Some(input) = entry.kind.as_module_mut() else {
+                    continue;
+                };
+                namespace = input;
+            }
+            column_entry(namespace, &name.name).or_insert(DeclKind::Column(*id).into());
+        }
     }
 
     pub fn shadow(&mut self, ident: &str) {
@@ -524,7 +543,7 @@ impl RootModule {
     }
 }
 
-/// Insert a column into `namespace`. If the column's name collides with a
+/// The place of a column in `namespace`. If the column's name collides with a
 /// source input namespace (e.g. `from bar | derive {bar = ...}`), nest it
 /// inside that namespace under [`NS_SHADOWING_COL`] rather than overwriting it.
 /// The input namespace holds the `NS_INFER` template and is the redirect target
@@ -532,18 +551,16 @@ impl RootModule {
 /// all sibling columns, and removing it would break qualified `bar.col` access.
 /// Leaf access to `bar` resolves to the nested shadowing column (see
 /// [`Module::lookup`] and the ident resolver).
-fn insert_possibly_shadowing_col(namespace: &mut Module, name: &str, decl: Decl) {
-    if let Some(Decl {
-        kind: DeclKind::Module(input),
-        ..
-    }) = namespace.names.get_mut(name)
-    {
+fn column_entry<'a>(namespace: &'a mut Module, name: &str) -> Entry<'a, String, Decl> {
+    match namespace.names.entry(name.to_string()) {
         // Last writer wins on a repeated shadow. This is safe because each
         // pipeline step rebuilds the frame from lineage, so a single namespace
         // never accumulates two shadows of the same name.
-        input.names.insert(NS_SHADOWING_COL.to_string(), decl);
-    } else {
-        namespace.names.insert(name.to_string(), decl);
+        Entry::Occupied(entry) if entry.get().kind.is_module() => {
+            let input = entry.into_mut().kind.as_module_mut().unwrap();
+            input.names.entry(NS_SHADOWING_COL.to_string())
+        }
+        entry => entry,
     }
 }
 

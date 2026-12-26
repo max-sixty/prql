@@ -49,7 +49,8 @@ pub struct Decl {
     pub kind: DeclKind,
 
     /// Some declarations (like relation columns) have an order to them.
-    /// 0 means that the order is irrelevant.
+    /// 0 means that the order is irrelevant. A relation's column of order 0 can
+    /// be referred to by name, but isn't part of the relation's `*`.
     #[serde(skip_serializing_if = "is_zero")]
     pub order: usize,
 

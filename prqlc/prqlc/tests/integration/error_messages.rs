@@ -195,7 +195,7 @@ fn test_ambiguous() {
        │            ──┬─
        │              ╰─── Ambiguous name
        │
-       │ Help: could be any of: std.date, std.types.date, this.date
+       │ Help: could be any of: std.types.date, this.date
        │
        │ Note: available columns: date
     ───╯
@@ -1048,7 +1048,7 @@ fn test_type_annotation_errors_have_spans() {
        │
      2 │     let x <that> = 1
        │            ──┬─
-       │              ╰─── expected a type, but found Module(Module { names: {} })
+       │              ╰─── Unknown name `that`
     ───╯
     ");
 
@@ -1166,6 +1166,21 @@ fn test_non_transform_applied_to_relation() {
        │                      ╰───── expected a table or query, but found ``(std.and ...)``
        │
        │ Help: a function that isn't a transform was applied to a relation; a pipeline inside a transform argument requires parentheses, e.g. `filter (x | in 5..10)`
+    ───╯
+    ");
+}
+
+#[test]
+fn just_std() {
+    assert_snapshot!(compile(r###"
+    std
+    "###).unwrap_err(), @"
+    Error:
+       ╭─[ :2:5 ]
+       │
+     2 │     std
+       │     ─┬─
+       │      ╰─── Unknown name `std`
     ───╯
     ");
 }

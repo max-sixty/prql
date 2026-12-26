@@ -149,7 +149,17 @@ impl Resolver<'_> {
                     // fold, so lineage and types are inferred
                     self.fold_expr(partition)?
                 };
+
+                // the pipeline can still refer to the keys
+                let outer_keys = self.group_keys.len();
+                let keys = by.kind.as_tuple().into_iter().flatten();
+                self.group_keys.extend(keys.filter_map(|key| {
+                    let alias = key.alias.as_ref().map(Ident::from_name);
+                    let name = alias.or_else(|| key.kind.as_ident()?.clone().pop_front().1)?;
+                    Some((name, key.id?))
+                }));
                 let pipeline = self.fold_by_simulating_eval(pipeline, &partition)?;
+                self.group_keys.truncate(outer_keys);
 
                 // unpack tbl back out
                 let tbl = *partition.kind.into_transform_call().unwrap().input;

@@ -38,6 +38,9 @@ the transform is operating on.
 name of a table can qualify a column, as in `x.id`, or, on its own, stand for
 all of the table's columns, so a bare `x` can refer to the table `x`.
 
+Within the pipeline of a `group`, the frame also contains the group's keys. They
+can be referred to by name, but `*` doesn't include them.
+
 ## Resolving
 
 For each ident we want to resolve, we search the scope's items in order. One of

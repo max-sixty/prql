@@ -30,6 +30,16 @@
   including in `group this.status (take 1)` and `select !{this.status}`. To
   refer to all of the relation's columns, use the bare name `status`, or
   `status.*`. (@max-sixty, #6065)
+- _Breaking_: The pipeline of a `group` can refer to the group's keys by name,
+  as in `derive c = a + 1 | group {c} (aggregate {average c})`. This previously
+  failed with `Unknown name`, or, if the columns of the table weren't known,
+  read `c` as a column of the table. The keys remain excluded from `this.*`. Two
+  kinds of query change. A computed key owns its name, so in
+  `group {price = price / 10} (aggregate {average price})`, the last `price` is
+  the key; `orders.price` is the table's column. After a `join`, a bare `id`
+  within `group {orders.id}` no longer means the other table's `id`: it's the
+  key, or an `Ambiguous name` error if the query names both; write
+  `customers.id`. (@max-sixty, #4263)
 
 **Features**:
 
