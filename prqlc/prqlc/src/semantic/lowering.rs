@@ -12,7 +12,7 @@ use crate::compiler_version;
 use crate::ir::decl::{self, DeclKind, Module, RootModule, TableExpr};
 use crate::ir::generic::{ColumnSort, WindowFrame};
 use crate::ir::pl::TableExternRef::LocalTable;
-use crate::ir::pl::{self, Ident, Lineage, LineageColumn, PlFold, QueryDef};
+use crate::ir::pl::{self, Ident, Lineage, LineageColumn, LineageInput, PlFold, QueryDef};
 use crate::ir::rq::{
     self, CId, RelationColumn, RelationLiteral, RelationalQuery, TId, TableDecl, Transform,
 };
@@ -319,6 +319,8 @@ impl Lowerer {
                 let last_transform = &relation.kind.as_pipeline().unwrap().last().unwrap();
                 let cids = last_transform.as_select().unwrap().clone();
 
+                let positions = instance_positions(&relation.columns);
+
                 log::debug!("lowering inline table, columns = {:?}", relation.columns);
                 self.table_buffer.push(TableDecl {
                     id: tid,
@@ -329,7 +331,8 @@ impl Lowerer {
                 // return an instance of this new table
                 let table_ref = self.create_a_table_instance(id, None, tid);
 
-                let redirects = zip(cids, table_ref.columns.iter().map(|(_, c)| *c)).collect();
+                let instance = positions.iter().map(|i| table_ref.columns[*i].1);
+                let redirects = zip(cids, instance).collect();
                 self.redirect_mappings(redirects);
 
                 table_ref
@@ -516,13 +519,11 @@ impl Lowerer {
         // create instance columns from table columns
         let table = self.table_buffer.iter().find(|t| t.id == tid).unwrap();
 
-        // deduplicate named columns and wildcards, but keep every unnamed
-        // column: each is a distinct value, not a repeat of the previous one
-        let mut seen = HashSet::new();
-        let columns = (table.relation.columns.iter())
-            .filter(|col| matches!(col, RelationColumn::Single(None)) || seen.insert(*col))
-            .cloned()
-            .map(|col| (col, self.cid.gen()))
+        // deduplicate columns: the first at each position
+        let columns = (instance_positions(&table.relation.columns).into_iter())
+            .zip(&table.relation.columns)
+            .unique_by(|(position, _)| *position)
+            .map(|(_, col)| (col.clone(), self.cid.gen()))
             .collect_vec();
 
         log::debug!("... columns = {columns:?}");
@@ -739,6 +740,9 @@ impl Lowerer {
 
         let mut columns = Vec::new();
 
+        // columns that have taken the place of a wildcard
+        let mut expanded = HashSet::new();
+
         // normal columns
         for col in &lineage.columns {
             match col {
@@ -748,9 +752,11 @@ impl Lowerer {
                     target_name,
                 } => {
                     let cid = self.lookup_cid(*target_id, target_name.as_ref())?;
-
                     let name = name.as_ref().map(|i| i.name.clone());
-                    columns.push((RelationColumn::Single(name), cid));
+                    let col = (RelationColumn::Single(name), cid);
+                    if !expanded.contains(&col) {
+                        columns.push(col);
+                    }
                 }
                 LineageColumn::All { input_id, except } => {
                     let Some(input) = lineage.find_input(*input_id) else {
@@ -760,35 +766,48 @@ impl Lowerer {
                         .push_hint("join is not supported inside group"));
                     };
 
-                    match &self.node_mapping[&input.id] {
+                    // names that other columns of the frame have taken from this input
+                    let mut taken = HashMap::new();
+                    for col in &lineage.columns {
+                        if let LineageColumn::Single {
+                            name: Some(name),
+                            target_id,
+                            target_name,
+                        } = col
+                        {
+                            if name.path.first().is_none_or(|i| *i == input.name) {
+                                let cid = self.lookup_cid(*target_id, target_name.as_ref())?;
+                                taken.insert(&name.name, cid);
+                            }
+                        }
+                    }
+                    let is_shadowed =
+                        |name: &String, cid: CId| taken.get(name).is_some_and(|c| *c != cid);
+
+                    let input_cols = match &self.node_mapping[&input.id] {
                         LoweredTarget::Compute(_cid) => unreachable!(),
-                        LoweredTarget::Input(all_input_cols) => {
-                            let positions: HashMap<CId, usize> =
-                                all_input_cols.values().copied().collect();
+                        LoweredTarget::Input(input_cols) => input_cols,
+                    };
+                    let input_cols = (input_cols.iter())
+                        .sorted_by_key(|(_, (_, position))| *position)
+                        .map(|(col, (cid, _))| (col.clone(), *cid));
 
-                            let mut input_cols = all_input_cols
-                                .iter()
-                                .filter(|(c, _)| match c {
-                                    RelationColumn::Single(Some(name)) => !except.contains(name),
-                                    _ => true,
-                                })
-                                .collect_vec();
-                            input_cols.sort_by_key(|e| e.1 .1);
-
-                            for (col, (cid, _)) in input_cols {
-                                columns.push((col.clone(), *cid));
+                    if input_cols.clone().any(|(col, _)| col.is_wildcard()) {
+                        columns.extend(input_cols.filter_map(|(col, cid)| match col {
+                            RelationColumn::Single(Some(name)) if except.contains(&name) => None,
+                            RelationColumn::Single(Some(name)) if is_shadowed(&name, cid) => {
+                                Some((RelationColumn::Single(None), cid))
                             }
+                            _ => Some((col, cid)),
+                        }));
+                        continue;
+                    }
 
-                            // Lineage lists the columns that have been referred to
-                            // before the rest, so restore the order of the input,
-                            // unless that's unknown and left to a `*`.
-                            if !all_input_cols.contains_key(&RelationColumn::Wildcard) {
-                                let start = columns
-                                    .iter()
-                                    .rposition(|(_, cid)| !positions.contains_key(cid))
-                                    .map_or(0, |i| i + 1);
-                                columns[start..].sort_by_key(|(_, cid)| positions[cid]);
-                            }
+                    for col in expand_wildcard(&lineage, input, except, input_cols, is_shadowed) {
+                        // a column that has been listed stays there
+                        if !columns.iter().any(|(_, cid)| *cid == col.1) {
+                            expanded.insert(col.clone());
+                            columns.push(col);
                         }
                     }
                 }
@@ -804,14 +823,14 @@ impl Lowerer {
     }
 
     /// Gives each repeat of a column in the final Select, as in `select {a, a}`,
-    /// a [CId] of its own, so it isn't dropped as redundant. The last one keeps
-    /// the original, since that's the one that can be referenced by name.
+    /// a [CId] of its own, so it isn't dropped as redundant. The first one keeps
+    /// the original, so in `select {a, this.*}`, `a` is the one that's listed.
     fn separate_repeated_columns(&mut self, transforms: &mut Vec<Transform>) {
         let Some(Transform::Select(mut cids)) = transforms.pop() else {
             unreachable!("a relation always ends with a Select")
         };
         for i in 0..cids.len() {
-            if cids[i + 1..].contains(&cids[i]) {
+            if cids[..i].contains(&cids[i]) {
                 let id = self.cid.gen();
                 transforms.push(Transform::Compute(rq::Compute {
                     id,
@@ -1172,6 +1191,81 @@ impl Lowerer {
     }
 }
 
+/// For each column of a relation, the position that it has in instances of the
+/// relation.
+///
+/// Columns of one name share a position, since a reference can't tell them apart, and
+/// so do wildcards. Each unnamed column is a distinct value and has its own.
+fn instance_positions(columns: &[RelationColumn]) -> Vec<usize> {
+    let mut positions = HashMap::new();
+    let mut len = 0;
+    (columns.iter())
+        .map(|col| {
+            let position = match col {
+                RelationColumn::Single(None) => len,
+                _ => *positions.entry(col).or_insert(len),
+            };
+            len = len.max(position + 1);
+            position
+        })
+        .collect()
+}
+
+/// The columns that the wildcard of `input` stands for, given all columns of it.
+///
+/// They have the order of the input, except for those that have been listed ahead of
+/// the rest. That includes the columns that the frame lists beside the wildcard only
+/// because they were known when the frame was made.
+fn expand_wildcard(
+    frame: &Lineage,
+    input: &LineageInput,
+    except: &HashSet<String>,
+    input_cols: impl Iterator<Item = (RelationColumn, CId)>,
+    is_shadowed: impl Fn(&String, CId) -> bool,
+) -> Vec<(RelationColumn, CId)> {
+    let mut known = HashMap::new();
+    let mut derived = HashSet::new();
+    for col in &frame.columns {
+        match col {
+            LineageColumn::Single {
+                name,
+                target_id,
+                target_name: Some(target_name),
+            } if *target_id == input.id => {
+                known.insert(target_name, name.as_ref().map(|i| i.name.clone()));
+            }
+            LineageColumn::Single {
+                name: Some(name), ..
+            } if name
+                .path
+                .first()
+                .is_none_or(|input_name| *input_name == input.name) =>
+            {
+                derived.insert(&name.name);
+            }
+            _ => {}
+        }
+    }
+
+    input_cols
+        .filter_map(|(col, cid)| {
+            let Some(name) = col.as_single().cloned().flatten() else {
+                return Some((None, (col, cid)));
+            };
+            let new_name = match known.get(&name) {
+                Some(new_name) => new_name.clone(),
+                None if except.contains(&name) => return None,
+                None if is_shadowed(&name, cid) => None,
+                None => Some(name.clone()),
+            };
+            let leading = input.leading.iter().position(|l| *l == name);
+            Some((leading, (RelationColumn::Single(new_name), cid)))
+        })
+        .sorted_by_key(|(leading, _)| leading.unwrap_or(usize::MAX))
+        .map(|(_, col)| col)
+        .collect()
+}
+
 /// Attempts to extract column names from an S-String to avoid wildcards when possible
 fn try_extract_sql_columns(
     columns: Vec<RelationColumn>,
@@ -1450,5 +1544,277 @@ mod test {
         let pl = crate::prql_to_pl("let main = (from e | filter a | in 5..10)").unwrap();
         let err = crate::pl_to_rq_tree(pl, &["bar".to_string()], &[]).unwrap_err();
         assert_snapshot!(err.inner[0].reason, @"PRQL queries must begin with 'from'");
+    }
+
+    fn compile(query: &str) -> String {
+        crate::tests::compile(query).unwrap()
+    }
+
+    /// Columns that are listed ahead of the wildcard stay there.
+    #[test]
+    fn test_listed_columns_before_wildcard() {
+        assert_snapshot!(compile(r#"
+        from s"SELECT id, a FROM t"
+        select {a, this.*}
+        "#), @"
+        WITH
+        table_0 AS (
+          SELECT
+            id,
+            a
+          FROM
+            t
+        )
+        SELECT
+          a,
+          id
+        FROM
+          table_0
+        ");
+
+        assert_snapshot!(compile(r#"
+        from s"SELECT x, y, z FROM a"
+        derive w = 1
+        select {z, x, this.*}
+        "#), @"
+        WITH
+        table_0 AS (
+          SELECT
+            x,
+            y,
+            z
+          FROM
+            a
+        )
+        SELECT
+          z,
+          x,
+          y,
+          1 AS w
+        FROM
+          table_0
+        ");
+
+        // also when the frame has a wildcard of its own
+        assert_snapshot!(compile(r#"
+        from s"SELECT a, b, c FROM t"
+        select {b, this.*}
+        filter a > 1
+        select {c, this.*}
+        "#), @"
+        WITH
+        table_0 AS (
+          SELECT
+            a,
+            b,
+            c
+          FROM
+            t
+        )
+        SELECT
+          c,
+          b,
+          a
+        FROM
+          table_0
+        WHERE
+          a > 1
+        ");
+
+        // `group` lists its keys first
+        assert_snapshot!(compile(r#"
+        from s"SELECT a, b, c FROM t"
+        group c (sort a | take 1)
+        select {b, this.*}
+        "#), @"
+        WITH
+        table_0 AS (
+          SELECT
+            a,
+            b,
+            c
+          FROM
+            t
+        ),
+        table_1 AS (
+          SELECT
+            b,
+            c,
+            a,
+            ROW_NUMBER() OVER (
+              PARTITION BY
+                c
+              ORDER BY
+                a
+            ) AS _expr_0
+          FROM
+            table_0
+        )
+        SELECT
+          b,
+          c,
+          a
+        FROM
+          table_1
+        WHERE
+          _expr_0 <= 1
+        ");
+    }
+
+    /// Referring to a column doesn't move it.
+    #[test]
+    fn test_referenced_columns_keep_order() {
+        assert_snapshot!(compile(r#"
+        let l = (from s"SELECT id, a, b FROM t")
+
+        from l
+        filter b > 1
+        append l
+        select {b, this.*}
+        "#), @"
+        WITH
+        table_0 AS (
+          SELECT
+            id,
+            a,
+            b
+          FROM
+            t
+        ),
+        l AS (
+          SELECT
+            id,
+            a,
+            b
+          FROM
+            table_0
+        ),
+        table_1 AS (
+          SELECT
+            id,
+            a,
+            b
+          FROM
+            l
+          WHERE
+            b > 1
+          UNION ALL
+          SELECT
+            *
+          FROM
+            l AS table_2
+        )
+        SELECT
+          b,
+          id,
+          a
+        FROM
+          table_1
+        ");
+    }
+
+    /// A derived column takes the name of a column that a wildcard stands for.
+    #[test]
+    fn test_shadowed_column_of_s_string() {
+        assert_snapshot!(compile(r#"
+        from s"SELECT x, y FROM a"
+        derive {y = y + 1}
+        "#), @"
+        WITH
+        table_0 AS (
+          SELECT
+            x,
+            y
+          FROM
+            a
+        )
+        SELECT
+          x,
+          y AS _expr_0,
+          y + 1 AS y
+        FROM
+          table_0
+        ");
+
+        assert_snapshot!(compile(r#"
+        from u
+        join j = (from s"SELECT id, b FROM t" | derive {b = b * 2, c = b + 1}) (==id)
+        select {u.id, j.b, j.c}
+        "#), @"
+        WITH
+        table_1 AS (
+          SELECT
+            id,
+            b
+          FROM
+            t
+        ),
+        table_0 AS (
+          SELECT
+            id,
+            b AS _expr_0,
+            b * 2 AS b,
+            b * 2 + 1 AS c
+          FROM
+            table_1
+        )
+        SELECT
+          u.id,
+          table_0.b,
+          table_0.c
+        FROM
+          u
+          INNER JOIN table_0 ON u.id = table_0.id
+        ");
+    }
+
+    /// Two inputs of the joined relation have an `id`.
+    #[test]
+    fn test_join_relation_with_repeated_names() {
+        assert_snapshot!(compile(r#"
+        from r = s"SELECT id, a FROM u"
+        join j = (
+          from u
+          select {d, a}
+          join k = s"SELECT id, a, b FROM t" (this.d == that.id)
+          sort {b, -u.a}
+        ) (==id)
+        select {j.id, j.b, j.d}
+        "#), @"
+        WITH
+        table_0 AS (
+          SELECT
+            id,
+            a
+          FROM
+            u
+        ),
+        table_2 AS (
+          SELECT
+            id,
+            a,
+            b
+          FROM
+            t
+        ),
+        table_1 AS (
+          SELECT
+            u.d,
+            u.a,
+            table_2.id,
+            table_2.a AS _expr_0,
+            table_2.b
+          FROM
+            u
+            INNER JOIN table_2 ON u.d = table_2.id
+        )
+        SELECT
+          table_1.id,
+          table_1.b,
+          table_1.d
+        FROM
+          table_0
+          INNER JOIN table_1 ON table_0.id = table_1.id
+        ");
     }
 }

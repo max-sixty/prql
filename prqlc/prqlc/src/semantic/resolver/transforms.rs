@@ -879,7 +879,13 @@ impl TransformCall {
                 let Func { body, .. } = pipeline.kind.as_func().unwrap().as_ref();
 
                 let partition_lin = lineage_or_default(body)?;
+                for input in &mut lineage.inputs {
+                    if let Some(inner) = partition_lin.find_input(input.id) {
+                        input.leading.clone_from(&inner.leading);
+                    }
+                }
                 lineage.columns.extend(partition_lin.columns);
+                lineage.record_leading();
 
                 log::debug!(".. type={lineage}");
                 lineage
@@ -1028,6 +1034,37 @@ impl Lineage {
         }
     }
 
+    fn push_wildcard(&mut self, input_id: usize, except: HashSet<String>) {
+        self.columns.push(LineageColumn::All { input_id, except });
+        self.record_leading();
+    }
+
+    /// Takes note of the columns that are listed ahead of the wildcard of their input.
+    fn record_leading(&mut self) {
+        for input in &mut self.inputs {
+            let is_wildcard = |col: &LineageColumn| match col {
+                LineageColumn::All { input_id, .. } => *input_id == input.id,
+                LineageColumn::Single { .. } => false,
+            };
+            let wildcard = self.columns.iter().position(is_wildcard).unwrap_or(0);
+
+            let mut leading = (self.columns[..wildcard].iter())
+                .filter_map(|col| match col {
+                    LineageColumn::Single {
+                        name: Some(name),
+                        target_id,
+                        ..
+                    } if *target_id != input.id => Some(name),
+                    _ => None,
+                })
+                .filter(|name| name.path.first() == Some(&input.name))
+                .map(|name| name.name.clone())
+                .collect_vec();
+            leading.append(&mut input.leading);
+            input.leading = leading.into_iter().unique().collect();
+        }
+    }
+
     pub fn apply_assign(&mut self, expr: &Expr, inline_refs: bool) {
         // special case: all except
         if let ExprKind::All { within, except } = &expr.kind {
@@ -1110,7 +1147,7 @@ impl Lineage {
                         }
                         // columns that the previous frame didn't include stay excluded
                         except.extend(self.prev_excluded(input_id));
-                        self.columns.push(LineageColumn::All { input_id, except });
+                        self.push_wildcard(input_id, except);
                     }
                 }
             }
@@ -1122,10 +1159,7 @@ impl Lineage {
             // this ident is a tuple, which means it must point to an input
             let input_id = expr.target_id.unwrap();
 
-            self.columns.push(LineageColumn::All {
-                input_id,
-                except: Default::default(),
-            });
+            self.push_wildcard(input_id, Default::default());
             return;
         }
 

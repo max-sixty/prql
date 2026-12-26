@@ -631,13 +631,13 @@ mod test {
         data AS (
           SELECT
             *,
-            total * 0 AS _expr_0,
+            total * 0 AS _expr_1,
             total * 0 AS a
           FROM
             invoices
         )
         SELECT
-          _expr_0 AS total,
+          _expr_1 AS total,
           a
         FROM
           data
@@ -654,7 +654,7 @@ mod test {
         data AS (
           SELECT
             *,
-            total * 0 AS _expr_0
+            total * 0 AS _expr_2
           FROM
             invoices
         ),
@@ -664,11 +664,11 @@ mod test {
           FROM
             data
           WHERE
-            _expr_0 = 0
+            _expr_2 = 0
         )
         SELECT
           id,
-          _expr_0 AS total
+          _expr_2 AS total
         FROM
           zeros
         ");
@@ -686,18 +686,18 @@ mod test {
         data AS (
           SELECT
             *,
-            total * 0 AS _expr_0
+            total * 0 AS _expr_1
           FROM
             invoices
         )
         SELECT
-          data._expr_0 AS total,
+          data._expr_1 AS total,
           b.x
         FROM
           data
           INNER JOIN b ON data.id = b.id
         ORDER BY
-          data._expr_0
+          data._expr_1
         ");
     }
 
@@ -801,18 +801,18 @@ mod test {
         data AS (
           SELECT
             *,
-            total + 1 AS _expr_0
+            total + 1 AS _expr_1
           FROM
             invoices
         ),
         table_0 AS (
           SELECT
             *,
-            id AS _expr_1
+            id AS _expr_2
           FROM
             data
           WHERE
-            _expr_0 < 1000
+            _expr_1 < 1000
           LIMIT
             3
         )
@@ -821,7 +821,7 @@ mod test {
         FROM
           table_0
         WHERE
-          _expr_1 > 1
+          _expr_2 > 1
         ");
     }
 
@@ -838,14 +838,14 @@ mod test {
         data AS (
           SELECT DISTINCT
             ON (id, total + 1) id,
-            total + 1 AS _expr_0,
+            total + 1 AS _expr_1,
             * EXCLUDE (id)
           FROM
             invoices
         )
         SELECT
           id,
-          _expr_0 AS total
+          _expr_1 AS total
         FROM
           data
         ");
@@ -902,13 +902,13 @@ mod test {
         data AS (
           SELECT
             *,
-            total * 0 - id AS _expr_0
+            total * 0 - id AS _expr_1
           FROM
             invoices
         )
         SELECT
           id,
-          _expr_0 AS total
+          _expr_1 AS total
         FROM
           data
         ORDER BY
@@ -928,7 +928,7 @@ mod test {
         data AS (
           SELECT
             *,
-            total * 0 - id AS _expr_0
+            total * 0 - id AS _expr_1
           FROM
             invoices
         )
@@ -937,7 +937,7 @@ mod test {
         FROM
           data
         ORDER BY
-          _expr_0
+          _expr_1
         LIMIT
           2
         ");

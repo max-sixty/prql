@@ -452,6 +452,7 @@ pub(super) mod test {
                 path: vec!["default_db".to_string()],
                 name: "employees".to_string(),
             },
+            leading: Vec::new(),
         };
 
         let mut top_lineage = Lineage::default();

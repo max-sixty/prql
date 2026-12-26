@@ -8527,6 +8527,74 @@ fn test_append_after_sort_by_unselected_column() {
 }
 
 #[test]
+fn test_append_after_sort_then_select() {
+    // The last `select` uses one of the columns, but the relations still need both.
+    assert_snapshot!(compile(r###"
+    from tb1
+    sort id
+    select {a, b}
+    append (from tb2 | select {c, d})
+    select {a}
+    "###).unwrap(), @"
+    WITH
+    table_1 AS (
+      SELECT
+        a,
+        b
+      FROM
+        tb1
+      UNION ALL
+      SELECT
+        c,
+        d
+      FROM
+        tb2
+    )
+    SELECT
+      a
+    FROM
+      table_1
+    ");
+
+    assert_snapshot!(compile(r###"
+    from tb1
+    sort {a + b}
+    take 5
+    select {a, b}
+    append (from tb2 | select {c, d})
+    select {a}
+    "###).unwrap(), @"
+    WITH
+    table_1 AS (
+      SELECT
+        *
+      FROM
+        (
+          SELECT
+            a,
+            b
+          FROM
+            tb1
+          ORDER BY
+            a + b
+          LIMIT
+            5
+        ) AS table_3
+      UNION ALL
+      SELECT
+        c,
+        d
+      FROM
+        tb2
+    )
+    SELECT
+      a
+    FROM
+      table_1
+    ");
+}
+
+#[test]
 fn test_append_then_rename_param() {
     // `x` is renamed after the set operation, which still has all columns of `d` in order.
     assert_snapshot!(compile(r###"
@@ -8582,8 +8650,8 @@ fn test_append_select_repeated_column() {
     WITH
     table_1 AS (
       SELECT
-        c1 AS _expr_1,
         c1,
+        c1 AS _expr_1,
         c2
       FROM
         tb1

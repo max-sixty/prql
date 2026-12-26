@@ -84,6 +84,7 @@ impl Resolver<'_> {
             id: input_id,
             name: input_name.clone(),
             table: table_fq.clone(),
+            leading: Vec::new(),
         }];
 
         // TODO: can this panic?
