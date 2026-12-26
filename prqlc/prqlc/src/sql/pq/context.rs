@@ -891,6 +891,51 @@ mod test {
 
     /// The s-string lists `total`, so `invoices` isn't known to have one.
     #[test]
+    fn test_column_of_joined_table_beside_wildcard() {
+        // `k` is known to come from `v`, so `l` selects it under its own name
+        assert_snapshot!(crate::tests::compile(r#"
+        let l = (
+          from t
+          join v (==id)
+          sort {(t.a + 1), v.k}
+        )
+        from l
+        sort id
+        select {k}
+        "#).unwrap(), @"
+        WITH
+        table_1 AS (
+          SELECT
+            t.*,
+            v.*,
+            t.a + 1 AS _expr_0
+          FROM
+            t
+            INNER JOIN v ON t.id = v.id
+        ),
+        l AS (
+          SELECT
+            *
+          FROM
+            table_1
+        ),
+        table_0 AS (
+          SELECT
+            k,
+            id
+          FROM
+            l
+        )
+        SELECT
+          k
+        FROM
+          table_0
+        ORDER BY
+          id
+        ");
+    }
+
+    #[test]
     fn test_column_of_s_string_beside_wildcard() {
         assert_snapshot!(crate::tests::compile(r#"
         let data = (
