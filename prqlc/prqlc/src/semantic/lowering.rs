@@ -790,8 +790,9 @@ impl Lowerer {
                         LoweredTarget::Compute(_cid) => unreachable!(),
                         LoweredTarget::Input(input_cols) => input_cols,
                     };
-                    let input_cols = (input_cols.iter().cloned())
-                        .filter(|(_, cid)| !self.replaced.contains(cid));
+                    let input_cols = (input_cols.iter())
+                        .filter(|(_, cid)| !self.replaced.contains(cid))
+                        .cloned();
 
                     if input_cols.clone().any(|(col, _)| col.is_wildcard()) {
                         // SQL drops a column ahead of a `*` that has it, and the ones that
