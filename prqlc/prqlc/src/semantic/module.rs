@@ -163,17 +163,24 @@ impl Module {
     }
 
     pub fn lookup(&self, ident: &Ident) -> HashSet<Ident> {
-        fn lookup_in(module: &Module, ident: Ident) -> HashSet<Ident> {
+        // `this.x` and `that.x` search the frame's columns, while a bare `x` might
+        // also refer to the input of that name.
+        let only_columns = matches!(ident.path.as_slice(), [ns] if ns == NS_THIS || ns == NS_THAT);
+        self.lookup_name(ident, only_columns)
+    }
+
+    fn lookup_name(&self, ident: &Ident, only_columns: bool) -> HashSet<Ident> {
+        fn lookup_in(module: &Module, ident: Ident, only_columns: bool) -> HashSet<Ident> {
             let (prefix, ident) = ident.pop_front();
 
             if let Some(ident) = ident {
                 if let Some(entry) = module.names.get(&prefix) {
                     let redirected = match &entry.kind {
-                        DeclKind::Module(ns) => ns.lookup(&ident),
+                        DeclKind::Module(ns) => ns.lookup_name(&ident, only_columns),
                         DeclKind::LayeredModules(stack) => {
                             let mut r = HashSet::new();
                             for ns in stack.iter().rev() {
-                                r = ns.lookup(&ident);
+                                r = ns.lookup_name(&ident, only_columns);
 
                                 if !r.is_empty() {
                                     break;
@@ -204,6 +211,9 @@ impl Module {
                     ) {
                         return HashSet::from([Ident::from_name(prefix)]);
                     }
+                    if only_columns {
+                        return HashSet::new();
+                    }
                     if inner.names.contains_key(NS_SELF) {
                         return HashSet::from([Ident::from_path(vec![
                             prefix,
@@ -220,7 +230,7 @@ impl Module {
         log::trace!("lookup: {ident}");
 
         // A direct hit in this module always wins over redirects.
-        let mut res = lookup_in(self, ident.clone());
+        let mut res = lookup_in(self, ident.clone(), only_columns);
         if !res.is_empty() {
             return res;
         }
@@ -228,7 +238,7 @@ impl Module {
         // Otherwise fall back to following redirects into the module's inputs.
         for redirect in &self.redirects {
             log::trace!("... following redirect {redirect}");
-            let r = lookup_in(self, redirect.clone() + ident.clone());
+            let r = lookup_in(self, redirect.clone() + ident.clone(), only_columns);
             log::trace!("... result of redirect {redirect}: {r:?}");
             res.extend(r);
         }

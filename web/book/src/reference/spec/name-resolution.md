@@ -34,6 +34,10 @@ below). Within transforms, there is also a special namespace that does not have
 a name. It is called a _"frame"_ and it contains columns of the current table
 the transform is operating on.
 
+`this.x` (and, in a `join`, `that.x`) searches only the frame's columns. The
+name of a table can qualify a column, as in `x.id`, or, on its own, stand for
+all of the table's columns, so a bare `x` can refer to the table `x`.
+
 ## Resolving
 
 For each ident we want to resolve, we search the scope's items in order. One of

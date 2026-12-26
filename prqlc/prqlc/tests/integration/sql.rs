@@ -7070,6 +7070,121 @@ fn test_select_repeated_and_derived() {
 }
 
 #[test]
+fn test_this_is_a_column() {
+    // `this.x` is a column even when an input is also named `x`, while a bare
+    // `x` and `x.*` are the input (#6065).
+    assert_snapshot!(compile(r#"
+    from status
+    filter this.status > 1
+    select {this.status, this.id}
+    "#).unwrap(), @"
+    SELECT
+      status,
+      id
+    FROM
+      status
+    WHERE
+      status > 1
+    ");
+    assert_snapshot!(compile(r#"
+    from status
+    join b (==id)
+    select {status, this.status.*, this.status.id}
+    "#).unwrap(), @"
+    SELECT
+      status.*,
+      status.id
+    FROM
+      status
+      INNER JOIN b ON status.id = b.id
+    ");
+
+    // so are `that.x`, and `==x`, which expands to both
+    assert_snapshot!(compile(r#"
+    from orders
+    join status (==status)
+    select {orders.id}
+    "#).unwrap(), @"
+    SELECT
+      orders.id
+    FROM
+      orders
+      INNER JOIN status ON orders.status = status.status
+    ");
+
+    // the column can belong to an input other than the one it is named after
+    assert_snapshot!(compile(r#"
+    from orders
+    select {id, status}
+    join status = (from s | select {id, label}) (==id)
+    select {this.status}
+    "#).unwrap(), @"
+    WITH
+    table_0 AS (
+      SELECT
+        id,
+        label
+      FROM
+        s
+    )
+    SELECT
+      orders.status
+    FROM
+      orders
+      INNER JOIN table_0 ON orders.id = table_0.id
+    ");
+
+    // a computed column named like the input
+    assert_snapshot!(compile(r#"
+    from status
+    derive {status = a + 1}
+    select {this.status, status}
+    "#).unwrap(), @"
+    SELECT
+      a + 1 AS status
+    FROM
+      status
+    ");
+}
+
+#[test]
+fn test_this_is_not_a_relation() {
+    // either input might have the column
+    assert_snapshot!(compile(r#"
+    from status
+    join b (==id)
+    select {this.status}
+    "#).unwrap_err(), @"
+    Error:
+       ╭─[ :4:13 ]
+       │
+     4 │     select {this.status}
+       │             ─────┬─────
+       │                  ╰─────── Ambiguous name
+       │
+       │ Help: could be any of: b.status, status.status
+    ───╯
+    ");
+
+    // no input has the column
+    assert_snapshot!(compile(r#"
+    from status
+    select {id}
+    select {this.status}
+    "#).unwrap_err(), @"
+    Error:
+       ╭─[ :4:13 ]
+       │
+     4 │     select {this.status}
+       │             ─────┬─────
+       │                  ╰─────── Unknown name `this.status`
+       │
+       │ Help: available columns: status.id
+    ───╯
+    ");
+}
+
+#[test]
 fn test_group_exclude() {
     assert_snapshot!(compile(
         r###"
