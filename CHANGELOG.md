@@ -437,8 +437,8 @@
 - A transform after `append` no longer drops or reorders columns of only one of
   the relations, and a query from an s-string now lists its columns in the order
   of the SQL, after any that are listed ahead of `this.*`. A derived column that
-  takes the name of one of the s-string's is no longer left out. (@max-sixty,
-  #6731)
+  takes the name of one of the s-string's replaces it, rather than being left
+  out. (@max-sixty, #6731)
 - A derived column that takes the name of one of the table's own, as in
   `derive {total = total * 0}`, is the one a later step reads. It previously
   read the original column in DuckDB and SQLite, and was ambiguous in Postgres.
