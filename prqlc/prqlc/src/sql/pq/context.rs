@@ -448,6 +448,15 @@ impl QueryLoader {
                 names.extend(in_star);
             }
 
+            // names that references to a column of the `*` use, whatever its own name is here
+            let in_use: HashSet<String> = zip(&selected, &t.relation.columns)
+                .filter(|(cid, _)| refs.is_in_star(cid, &selected))
+                .filter_map(|(cid, col)| Some((cid, col.as_single()?.clone()?)))
+                .filter(|(_, name)| referenced.contains(&(t.id, name.clone())))
+                .map(|(cid, _)| &refs.columns[cid])
+                .map(|col| self.name_of(col.table, &col.name).clone())
+                .collect();
+
             let hidden = names.clone();
             for (index, col) in t.relation.columns.iter_mut().enumerate() {
                 let RelationColumn::Single(Some(name)) = col else {
@@ -459,7 +468,9 @@ impl QueryLoader {
                     // it keeps the name it has in the `*`
                     let col = &refs.columns[cid];
                     self.name_of(col.table, &col.name).clone()
-                } else if hidden.contains(name) && referenced.contains(&(t.id, name.clone())) {
+                } else if hidden.contains(name)
+                    && (referenced.contains(&(t.id, name.clone())) || in_use.contains(name))
+                {
                     loop {
                         let name = self.context.col_name.gen();
                         if !taken.contains(&name) {
