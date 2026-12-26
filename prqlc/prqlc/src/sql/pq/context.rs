@@ -380,15 +380,22 @@ impl QueryLoader {
             .filter_map(|col| col.as_single().cloned().flatten())
             .collect();
 
+        // a column that's selected twice is written once, so it has one name
+        let selected = selected_columns(&table.relation).to_vec();
+        let mut by_cid: HashMap<CId, String> = HashMap::new();
+
         let mut names = Vec::new();
-        for col in &mut table.relation.columns {
+        for (index, col) in table.relation.columns.iter_mut().enumerate() {
             if let RelationColumn::Single(None) = col {
-                let name = loop {
+                let cid = selected.get(index);
+                let name = cid.and_then(|cid| by_cid.get(cid).cloned());
+                let name = name.unwrap_or_else(|| loop {
                     let name = self.context.col_name.gen();
                     if !taken.contains(&name) {
                         break name;
                     }
-                };
+                });
+                by_cid.extend(cid.map(|cid| (*cid, name.clone())));
                 *col = RelationColumn::Single(Some(name.clone()));
                 names.push(name);
             }
