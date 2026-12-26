@@ -1283,6 +1283,119 @@ mod test {
     }
 
     #[test]
+    fn test_sort_beside_column_listed_twice() {
+        // the CTE's `*` has to include `b`, which the last SELECT excludes
+        assert_snapshot!(crate::tests::compile(r#"
+        prql target:sql.duckdb
+        from t
+        select {b, this.*}
+        sort {(a + 2), b}
+        "#).unwrap(), @"
+        WITH
+        table_0 AS (
+          SELECT
+            b AS _expr_0,
+            *,
+            a + 2 AS _expr_1
+          FROM
+            t
+        )
+        SELECT
+          _expr_0 AS b,
+          * EXCLUDE (b, _expr_1)
+        FROM
+          table_0
+        ORDER BY
+          _expr_1,
+          _expr_0
+        ");
+
+        // the column listed last stays there
+        assert_snapshot!(crate::tests::compile(r#"
+        prql target:sql.duckdb
+        from t
+        select {this.*, b}
+        sort {(a + 2), b}
+        "#).unwrap(), @"
+        WITH
+        table_0 AS (
+          SELECT
+            *,
+            b AS _expr_0,
+            a + 2 AS _expr_1
+          FROM
+            t
+        )
+        SELECT
+          * EXCLUDE (b, _expr_1),
+          _expr_0 AS b
+        FROM
+          table_0
+        ORDER BY
+          _expr_1,
+          _expr_0
+        ");
+
+        // `b` would be ambiguous in `SELECT b, * FROM table_0`
+        assert_snapshot!(crate::tests::compile(r#"
+        prql target:sql.postgres
+        from t
+        select {b, this.*}
+        sort {(a + 1)}
+        "#).unwrap(), @"
+        WITH
+        table_0 AS (
+          SELECT
+            b AS _expr_0,
+            *,
+            a + 1 AS _expr_1
+          FROM
+            t
+        )
+        SELECT
+          _expr_0 AS b,
+          *
+        FROM
+          table_0
+        ORDER BY
+          _expr_1
+        ");
+    }
+
+    #[test]
+    fn test_sort_table_of_two_wildcards() {
+        // both wildcards of `x` are one `*`
+        assert_snapshot!(crate::tests::compile(r#"
+        prql target:sql.duckdb
+        let x = (from t | join u (==id) | sort {(u.d + 1)})
+        from x
+        "#).unwrap(), @"
+        WITH
+        table_0 AS (
+          SELECT
+            t.*,
+            u.*,
+            u.d + 1 AS _expr_0
+          FROM
+            t
+            INNER JOIN u ON t.id = u.id
+        ),
+        x AS (
+          SELECT
+            *
+          FROM
+            table_0
+        )
+        SELECT
+          * EXCLUDE (_expr_0)
+        FROM
+          x
+        ORDER BY
+          _expr_0
+        ");
+    }
+
+    #[test]
     fn test_distinct_on_sorted_by_group_key() {
         // `k` is not a column of `tb1`, so it must not be qualified
         assert_snapshot!(crate::tests::compile(r#"

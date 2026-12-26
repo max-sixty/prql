@@ -8548,6 +8548,51 @@ fn test_append_after_sort_by_unselected_column() {
 }
 
 #[test]
+fn test_append_derived_column_reusing_name() {
+    // `table_0` has both columns that were called `a`, so it renames the second; the
+    // name comes back in the SELECT after it
+    assert_snapshot!(compile(r#"
+    from t
+    select {a, b}
+    derive {a = a + 2}
+    append (from u | select {x, y, z})
+    select {c = b, a}
+    filter a > 3
+    "#).unwrap(), @"
+    WITH
+    table_2 AS (
+      SELECT
+        a,
+        b,
+        a + 2 AS _expr_0
+      FROM
+        t
+      UNION ALL
+      SELECT
+        x,
+        y,
+        z
+      FROM
+        u
+    ),
+    table_1 AS (
+      SELECT
+        b AS c,
+        _expr_0 AS a
+      FROM
+        table_2
+    )
+    SELECT
+      c,
+      a
+    FROM
+      table_1
+    WHERE
+      a > 3
+    ");
+}
+
+#[test]
 fn test_append_after_sort_then_select() {
     // The last `select` uses one of the columns, but the relations still need both.
     assert_snapshot!(compile(r###"
